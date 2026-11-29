@@ -107,7 +107,7 @@ def make_dashboard_card(title_text: str) -> tuple[_DashboardCard, QVBoxLayout]:
 
     header = QLabel(title_text)
     header.setMinimumWidth(0)
-    header.setStyleSheet(f"font-size: 13px; font-weight: bold; color: {CLR_TEXT_MAIN};")
+    header.setStyleSheet(f"QLabel {{ font-size: 13px; font-weight: bold; color: {CLR_TEXT_MAIN}; }}")
     card_layout.addWidget(header)
 
     return card, card_layout
@@ -300,7 +300,7 @@ class ClickScatterDialog(QDialog):
         self.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, False)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.setMouseTracking(True)
-        self.setStyleSheet(f"background: {CLR_CONTENT_BG};")
+        self.setStyleSheet(f"QDialog {{ background: {CLR_CONTENT_BG}; }}")
 
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
@@ -551,3 +551,11 @@ class FullTaskStatsDialog(QDialog):
             self.table.verticalScrollBar().setValue(scroll)
         finally:
             self.table.setUpdatesEnabled(True)
+
+    def hideEvent(self, event) -> None:
+        QToolTip.hideText()
+        super().hideEvent(event)
+
+    def closeEvent(self, event) -> None:
+        QToolTip.hideText()
+        super().closeEvent(event)

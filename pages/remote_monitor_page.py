@@ -60,7 +60,8 @@ class RemoteMonitorPage(QWidget):
         scroll.setStyleSheet("QScrollArea { background: transparent; }")
 
         container = QWidget()
-        container.setStyleSheet("background: transparent;")
+        container.setObjectName("remote_monitor_container")
+        container.setStyleSheet("#remote_monitor_container { background: transparent; }")
         layout = QVBoxLayout(container)
         layout.setContentsMargins(12, 8, 12, 8)
         layout.setSpacing(10)

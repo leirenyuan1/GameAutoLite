@@ -76,9 +76,11 @@ def main():
 
     # CheckboxStyle 和 MainWindow 在此处 import，确保 QApplication 已存在
     from styles.checkbox_style import CheckboxStyle
+    from styles.qss import get_tooltip_qss
     from main_window import MainWindow
 
     app.setStyle(CheckboxStyle())
+    app.setStyleSheet(get_tooltip_qss())
 
     # 设置窗口图标（支持 exe 和脚本两种模式）
     if getattr(sys, "frozen", False):

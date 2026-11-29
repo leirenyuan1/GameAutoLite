@@ -70,7 +70,8 @@ class StopConditionsPage(QWidget):
         scroll.setStyleSheet("QScrollArea { background: transparent; }")
 
         self.container = QWidget()
-        self.container.setStyleSheet("background: transparent;")
+        self.container.setObjectName("stop_conditions_container")
+        self.container.setStyleSheet("#stop_conditions_container { background: transparent; }")
         layout = QVBoxLayout(self.container)
         layout.setContentsMargins(12, 8, 12, 8)
         layout.setSpacing(10)

@@ -17,6 +17,7 @@ from styles.colors import (
     CLR_BTN_SUCCESS, CLR_BTN_DANGER,
 )
 from styles.icons import set_label_icon, button_icon, ICON_STATUS, ICON_BTN
+from styles.qss import get_tooltip_qss
 
 if TYPE_CHECKING:
     from main_window import MainWindow
@@ -45,6 +46,7 @@ class FloatingWidget(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, False)
         self.setFixedWidth(200)
+        self.setStyleSheet(get_tooltip_qss())
 
         container = QWidget(self)
         container.setObjectName("floatingContainer")
@@ -100,7 +102,7 @@ class FloatingWidget(QWidget):
 
         text_lbl = QLabel(line_text)
         text_lbl.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        text_lbl.setStyleSheet(f"font-size: 13px; color: {CLR_TEXT_SUB};")
+        text_lbl.setStyleSheet(f"QLabel {{ font-size: 13px; color: {CLR_TEXT_SUB}; }}")
 
         row.addWidget(icon_lbl)
         row.addWidget(text_lbl)

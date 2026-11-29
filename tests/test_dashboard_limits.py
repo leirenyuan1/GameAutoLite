@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 os.environ['QT_QPA_PLATFORM'] = 'offscreen'
 from PyQt6.QtCore import Qt, QCoreApplication, QEvent, QPoint
 from PyQt6.QtGui import QColor, QFontMetrics, QImage
-from PyQt6.QtWidgets import QApplication, QLabel, QProgressBar
+from PyQt6.QtWidgets import QApplication, QLabel, QProgressBar, QToolTip
 
 
 class DashboardLimitsTests(unittest.TestCase):
@@ -71,7 +71,7 @@ class DashboardLimitsTests(unittest.TestCase):
                     self.assertEqual(self.d.btn_rank_all.text(), f'查看全部 ({n})')
                     self.assertIn(
                         f'其余 {n-5} 项',
-                        self.d.rank_container.itemAt(5).widget().property('_dashboard_tooltip_text'),
+                        self.d.rank_container.itemAt(5).widget().toolTip(),
                     )
 
     def test_session_also_collapses_without_mutating_model(self):
@@ -80,7 +80,6 @@ class DashboardLimitsTests(unittest.TestCase):
         self.assertEqual(self.d._session['task_stats'], stats)
         session_row = self.d.rank_container.itemAt(0).widget()
         self.assertTrue(session_row.toolTip())
-        self.assertIsNone(session_row.property('_dashboard_tooltip_text'))
 
     def test_aggregate_counts_weighted_score_and_percentages(self):
         stats = self.fill(10)
@@ -92,7 +91,7 @@ class DashboardLimitsTests(unittest.TestCase):
         self.assertEqual(labels[-1].text(), f'{rest_m}次 ({rest_m/55*100:.0f}%) · 均分{avg:.0f}%')
         self.assertIn(
             f'{rest_c:,} 次',
-            self.d.hist_clicks_container.itemAt(5).widget().property('_dashboard_tooltip_text'),
+            self.d.hist_clicks_container.itemAt(5).widget().toolTip(),
         )
         bars = [self.d.rank_container.itemAt(i).widget().findChild(QProgressBar).value() for i in range(6)]
         self.assertLessEqual(abs(sum(bars)-1000), 6)
@@ -180,27 +179,34 @@ class DashboardLimitsTests(unittest.TestCase):
         self.assertLessEqual(self.d.widget().width(), self.d.viewport().width())
         self.assertLessEqual(abs(self.d.card_hist_clicks.width()-self.d.card_hist_guide.width()), 1)
 
-    def test_rank_tooltip_uses_custom_white_painted_window(self):
-        self.fill(7)
-        row = self.d.rank_container.itemAt(0).widget()
-        expected = row.property('_dashboard_tooltip_text')
-        self.assertTrue(expected.startswith('T006: 触发'))
-        self.assertEqual(row.toolTip(), '')
-
-        tooltip = self.d._rank_tooltip_controller._tooltip
+    def test_rank_tooltip_renders_opaque_white_native_tooltip_in_both_modes(self):
         self.d.show()
         self.app.processEvents()
-        QCoreApplication.sendEvent(row, QEvent(QEvent.Type.Enter))
-        self.app.processEvents()
-        self.assertTrue(tooltip.isVisible())
-        self.assertEqual(tooltip._text, expected)
-        tooltip.show_text(expected, QPoint(100, 100))
-        self.app.processEvents()
-        image = QImage(tooltip.size(), QImage.Format.Format_ARGB32)
-        image.fill(QColor('#000000'))
-        tooltip.render(image)
-        self.assertEqual(image.pixelColor(tooltip.width() - 5, tooltip.height() // 2), QColor('#FFFFFF'))
-        self.d._rank_tooltip_controller.hide()
+        for mode in ('session', 'history'):
+            with self.subTest(mode=mode):
+                self.fill(7, mode)
+                row = self.d.rank_container.itemAt(0).widget()
+                expected = row.toolTip()
+                self.assertTrue(expected.startswith('T006: 触发'))
+                for child in row.findChildren(QLabel) + row.findChildren(QProgressBar):
+                    self.assertEqual(child.toolTip(), expected)
+
+                QToolTip.showText(row.mapToGlobal(QPoint(2, 2)), expected, row)
+                self.app.processEvents()
+                tips = [
+                    w for w in self.app.topLevelWidgets()
+                    if w.metaObject().className() == 'QTipLabel' and w.isVisible()
+                ]
+                self.assertTrue(tips)
+                tip = tips[0]
+                img = tip.grab().toImage()
+                bg = img.pixelColor(3, img.height() // 2)
+                border = img.pixelColor(0, img.height() // 2)
+                self.assertEqual(bg, QColor('#FFFFFF'))
+                self.assertEqual(bg.alpha(), 255)
+                self.assertEqual(border, QColor('#D6E9FA'))
+                QToolTip.hideText()
+                self.app.processEvents()
 
 
 if __name__ == '__main__':

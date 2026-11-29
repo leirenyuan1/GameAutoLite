@@ -58,7 +58,8 @@ class SettingsPage(QWidget):
         scroll.setStyleSheet("QScrollArea { background: transparent; }")
 
         settings_container = QWidget()
-        settings_container.setStyleSheet("background: transparent;")
+        settings_container.setObjectName("settings_container")
+        settings_container.setStyleSheet("#settings_container { background: transparent; }")
         settings_layout = QVBoxLayout(settings_container)
         settings_layout.setContentsMargins(12, 8, 12, 8)
         settings_layout.setSpacing(10)

@@ -116,7 +116,7 @@ class SideBar(QWidget):
             set_label_icon(icon_lbl, icon_key, icon_color, ICON_STATUS)
             text_lbl = QLabel(line_text)
             text_lbl.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-            text_lbl.setStyleSheet(f"font-size: 13px; color: {CLR_TEXT_SUB};")
+            text_lbl.setStyleSheet(f"QLabel {{ font-size: 13px; color: {CLR_TEXT_SUB}; }}")
             row.addWidget(icon_lbl)
             row.addWidget(text_lbl)
             status_layout.addLayout(row)

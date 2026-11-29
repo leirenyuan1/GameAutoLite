@@ -7,8 +7,8 @@ import os
 import subprocess
 import time
 
-from PyQt6.QtCore import QEvent, QObject, QRect, QSize, Qt, QTimer, pyqtSlot
-from PyQt6.QtGui import QColor, QCursor, QFont, QFontMetrics, QPainter
+from PyQt6.QtCore import QSize, Qt, QTimer, pyqtSlot
+from PyQt6.QtGui import QColor, QFont, QFontMetrics
 from PyQt6.QtWidgets import (
     QApplication, QButtonGroup, QFrame, QGridLayout, QHBoxLayout,
     QLabel, QListWidget, QListWidgetItem, QMessageBox, QProgressBar,
@@ -20,6 +20,7 @@ from styles.colors import (
     CLR_CONTENT_BG, CLR_SIDEBAR_ACT, CLR_TEXT_MAIN, CLR_TEXT_SUB,
 )
 from styles.icons import button_icon, set_label_icon
+from styles.qss import get_tooltip_qss
 from widgets.dashboard_charts import (
     ScatterPoint, get_primary_screen_physical_size, normalize_click_physical,
     make_dashboard_card, TrendChartWidget,
@@ -30,87 +31,6 @@ logger = logging.getLogger(__name__)
 
 RANK_DISPLAY_LIMIT = 5
 RANK_COLLAPSE_THRESHOLD = 6
-
-
-class _DashboardTooltipWindow(QWidget):
-    """看板排行使用的自绘提示框，避开系统 QToolTip 的原生配色。"""
-
-    def __init__(self, parent=None):
-        super().__init__(parent, Qt.WindowType.ToolTip | Qt.WindowType.FramelessWindowHint)
-        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
-        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, True)
-        self.setFont(QFont("Microsoft YaHei", 9))
-        self._text = ""
-
-    def show_text(self, text: str, anchor) -> None:
-        self._text = text
-        screen = QApplication.screenAt(anchor) or QApplication.primaryScreen()
-        available = screen.availableGeometry() if screen else QRect(0, 0, 1920, 1080)
-        max_width = max(100, min(460, available.width() - 24))
-        text_flags = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter | Qt.TextFlag.TextWordWrap
-        text_bounds = QFontMetrics(self.font()).boundingRect(
-            QRect(0, 0, max_width - 20, max(1000, available.height())), text_flags, text
-        )
-        width = min(max_width, max(90, text_bounds.width() + 20))
-        height = min(max(30, text_bounds.height() + 14), max(30, available.height() - 16))
-        self.resize(width, height)
-
-        x = anchor.x() + 14
-        y = anchor.y() + 18
-        if x + width > available.right() + 1:
-            x = anchor.x() - width - 14
-        if y + height > available.bottom() + 1:
-            y = anchor.y() - height - 14
-        x = max(available.left() + 4, min(x, available.right() - width - 3))
-        y = max(available.top() + 4, min(y, available.bottom() - height - 3))
-        self.move(x, y)
-        self.show()
-        self.raise_()
-        self.update()
-
-    def paintEvent(self, event) -> None:
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.fillRect(self.rect(), QColor("#FFFFFF"))
-        painter.setPen(QColor("#D6E9FA"))
-        painter.setBrush(QColor("#FFFFFF"))
-        painter.drawRoundedRect(self.rect().adjusted(0, 0, -1, -1), 4, 4)
-        painter.setPen(QColor("#1A2B3C"))
-        text_rect = self.rect().adjusted(10, 6, -10, -6)
-        text_flags = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter | Qt.TextFlag.TextWordWrap
-        painter.drawText(text_rect, text_flags, self._text)
-
-
-class _DashboardTooltipController(QObject):
-    """在排行子控件间切换时保持提示框稳定，并在离开整行后收起。"""
-
-    def __init__(self, parent):
-        super().__init__(parent)
-        self._tooltip = _DashboardTooltipWindow(parent)
-        self._hide_timer = QTimer(self)
-        self._hide_timer.setSingleShot(True)
-        self._hide_timer.setInterval(100)
-        self._hide_timer.timeout.connect(self._tooltip.hide)
-
-    def register(self, widget: QWidget, text: str) -> None:
-        widget.setToolTip("")
-        widget.setProperty("_dashboard_tooltip_text", text)
-        widget.installEventFilter(self)
-
-    def hide(self) -> None:
-        self._hide_timer.stop()
-        self._tooltip.hide()
-
-    def eventFilter(self, watched, event) -> bool:
-        if event.type() == QEvent.Type.Enter:
-            text = watched.property("_dashboard_tooltip_text")
-            if isinstance(text, str) and text:
-                self._hide_timer.stop()
-                self._tooltip.show_text(text, QCursor.pos())
-        elif event.type() == QEvent.Type.Leave:
-            self._hide_timer.start()
-        return False
 
 
 class DashboardPage(QScrollArea):
@@ -145,7 +65,6 @@ class DashboardPage(QScrollArea):
         self.btn_hist_clicks_all: QPushButton | None = None
         self._scatter_dialog: ClickScatterDialog | None = None
         self.btn_zoom: QPushButton | None = None
-        self._rank_tooltip_controller = _DashboardTooltipController(self)
 
         # 4. 计时器、真实时钟基准与排行防抖定时器 (BUG-03 修复：基于自然时钟杜绝跳秒)
         self._session_start_time: float = 0.0
@@ -176,7 +95,9 @@ class DashboardPage(QScrollArea):
     def _setup_ui(self) -> None:
         self.setWidgetResizable(True)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.setStyleSheet("border: none; background: transparent;")
+        self.setObjectName("dashboard_scroll")
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setStyleSheet(f"#dashboard_scroll {{ border: none; background: transparent; }}\n{get_tooltip_qss()}")
 
         container = QWidget()
         container.setObjectName("dashboard_container")
@@ -447,9 +368,10 @@ class DashboardPage(QScrollArea):
         self.list_logs.setTextElideMode(Qt.TextElideMode.ElideRight)
         self.list_logs.setUniformItemSizes(True)
         self.list_logs.setVerticalScrollMode(QListWidget.ScrollMode.ScrollPerItem)
+        self.list_logs.setObjectName("dashboard_logs_list")
         self.list_logs.setStyleSheet(
-            f"background: transparent; border: 1px solid #EDF5FD; border-radius: 6px; "
-            f"font-size: 12px; color: {CLR_TEXT_MAIN};"
+            f"#dashboard_logs_list {{ background: transparent; border: 1px solid #EDF5FD; border-radius: 6px; "
+            f"font-size: 12px; color: {CLR_TEXT_MAIN}; }}"
         )
         l_log.addWidget(self.list_logs)
         layout.addWidget(c_log)
@@ -463,6 +385,10 @@ class DashboardPage(QScrollArea):
         if getattr(self, "_current_view_mode", "session") == "history":
             if hasattr(self, "_hist_resize_timer"):
                 self._hist_resize_timer.start()
+
+    def hideEvent(self, event) -> None:
+        QToolTip.hideText()
+        super().hideEvent(event)
 
     # ------------------------------------------------------------
     # 单例弹窗工厂与销毁回调
@@ -880,7 +806,6 @@ class DashboardPage(QScrollArea):
             if not hasattr(self, "hist_clicks_container") or self.hist_clicks_container is None:
                 return
 
-            self._rank_tooltip_controller.hide()
             while self.hist_clicks_container.count() > 0:
                 it = self.hist_clicks_container.takeAt(0)
                 w = it.widget()
@@ -1001,7 +926,7 @@ class DashboardPage(QScrollArea):
                 font_val.setPixelSize(10)
                 lbl_val = QLabel(val_text)
                 lbl_val.setFont(font_val)
-                lbl_val.setStyleSheet(f"font-size: 10px; color: {CLR_TEXT_SUB};")
+                lbl_val.setStyleSheet(f"QLabel {{ font-size: 10px; color: {CLR_TEXT_SUB}; }}")
                 lbl_val.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
 
                 val_w = QFontMetrics(font_val).horizontalAdvance(val_text)
@@ -1016,7 +941,7 @@ class DashboardPage(QScrollArea):
                 lbl_name.setMaximumWidth(avail_w)
                 name_clr = CLR_TEXT_SUB if is_other else CLR_TEXT_MAIN
                 name_wt = "normal" if is_other else "bold"
-                lbl_name.setStyleSheet(f"font-size: 11px; font-weight: {name_wt}; color: {name_clr};")
+                lbl_name.setStyleSheet(f"QLabel {{ font-size: 11px; font-weight: {name_wt}; color: {name_clr}; }}")
 
                 h_row.addWidget(lbl_name)
                 h_row.addStretch(1)
@@ -1044,7 +969,7 @@ class DashboardPage(QScrollArea):
                 item_layout.addWidget(bar)
 
                 for w in (item_widget, lbl_name, lbl_val, bar):
-                    self._rank_tooltip_controller.register(w, tip_text)
+                    w.setToolTip(tip_text)
 
                 self.hist_clicks_container.addWidget(item_widget)
 
@@ -1056,7 +981,6 @@ class DashboardPage(QScrollArea):
             is_sess = (self._current_view_mode == "session")
             target_stats = self._session["task_stats"] if is_sess else self._history["task_stats"]
 
-            self._rank_tooltip_controller.hide()
             while self.rank_container.count() > 0:
                 it = self.rank_container.takeAt(0)
                 w = it.widget()
@@ -1147,7 +1071,7 @@ class DashboardPage(QScrollArea):
                 lbl_n.setFixedWidth(95)
                 name_clr = CLR_TEXT_SUB if is_other else CLR_TEXT_MAIN
                 name_wt = "normal" if is_other else "bold"
-                lbl_n.setStyleSheet(f"font-size: 11px; font-weight: {name_wt}; color: {name_clr};")
+                lbl_n.setStyleSheet(f"QLabel {{ font-size: 11px; font-weight: {name_wt}; color: {name_clr}; }}")
 
                 bar = QProgressBar()
                 bar.setFixedHeight(8)
@@ -1175,13 +1099,10 @@ class DashboardPage(QScrollArea):
                 lbl_s.setFont(font_s)
                 lbl_s.setMinimumWidth(QFontMetrics(font_s).horizontalAdvance(stat_text) + 2)
                 lbl_s.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-                lbl_s.setStyleSheet(f"font-size: 10px; color: {CLR_TEXT_SUB};")
+                lbl_s.setStyleSheet(f"QLabel {{ font-size: 10px; color: {CLR_TEXT_SUB}; }}")
 
                 for w in (row_widget, lbl_n, bar, lbl_s):
-                    if is_sess:
-                        w.setToolTip(tip_text)
-                    else:
-                        self._rank_tooltip_controller.register(w, tip_text)
+                    w.setToolTip(tip_text)
 
                 row.addWidget(lbl_n)
                 row.addWidget(bar, 1)
@@ -1195,6 +1116,7 @@ class DashboardPage(QScrollArea):
 
     def _on_mode_switched(self, mode: str) -> None:
         try:
+            QToolTip.hideText()
             self._current_view_mode = mode
             self.btn_mode_session.setChecked(mode == "session")
             self.btn_mode_history.setChecked(mode == "history")

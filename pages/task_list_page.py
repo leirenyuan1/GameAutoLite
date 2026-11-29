@@ -80,7 +80,8 @@ class TaskListPage(QWidget):
         self._scroll.setStyleSheet("QScrollArea { background: transparent; }")
 
         self._card_container = QWidget()
-        self._card_container.setStyleSheet("background: transparent;")
+        self._card_container.setObjectName("task_card_container")
+        self._card_container.setStyleSheet("#task_card_container { background: transparent; }")
         self._card_layout = QVBoxLayout(self._card_container)
         self._card_layout.setSpacing(8)
         self._card_layout.setContentsMargins(0, 0, 8, 0)

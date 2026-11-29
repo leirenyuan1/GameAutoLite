@@ -111,7 +111,8 @@ class MainWindow(QMainWindow):
 
         # 右侧内容区: QStackedWidget
         self._stack = QStackedWidget()
-        self._stack.setStyleSheet(f"background: {CLR_CONTENT_BG};")
+        self._stack.setObjectName("main_stack")
+        self._stack.setStyleSheet(f"#main_stack {{ background: {CLR_CONTENT_BG}; }}")
         root_layout.addWidget(self._stack, 1)
 
         # 窗口右下角缩放手柄（直接子控件，手动定位）
@@ -622,6 +623,7 @@ class MainWindow(QMainWindow):
     # ---- 侧边栏导航 ----
 
     def _on_sidebar_navigate(self, index: int) -> None:
+        QToolTip.hideText()
         self._stack.setCurrentIndex(index)
 
     # ---- 快捷键管理 ----

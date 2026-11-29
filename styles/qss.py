@@ -3,9 +3,23 @@
 """
 
 from styles.colors import (
-    CLR_CONTENT_BG, CLR_CARD_BORDER, CLR_BTN_PRIMARY,
+    CLR_CONTENT_BG, CLR_CARD_BG, CLR_CARD_BORDER, CLR_BTN_PRIMARY,
     CLR_TEXT_MAIN, CLR_TEXT_SUB,
 )
+
+
+def get_tooltip_qss() -> str:
+    """返回统一的浅底深字 QToolTip 样式，杜绝透明背景级联导致黑底。"""
+    return f"""
+        QToolTip {{
+            background-color: {CLR_CARD_BG};
+            color: {CLR_TEXT_MAIN};
+            border: 1px solid {CLR_CARD_BORDER};
+            padding: 4px 8px;
+            font-size: 12px;
+            font-weight: normal;
+        }}
+    """
 
 
 def get_global_qss() -> str:
@@ -85,6 +99,7 @@ def get_global_qss() -> str:
         QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{
             width: 0;
         }}
+        {get_tooltip_qss()}
     """
 
 
