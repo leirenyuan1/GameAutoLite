@@ -444,9 +444,12 @@ class DashboardPage(QScrollArea):
     def _on_timer_tick(self) -> None:
         try:
             if self._running:
-                # 基于真实自然时钟计算秒数，丝滑均匀且绝无跳秒顿挫 (BUG-03)
+                # 基于单调时钟计算秒数，丝滑均匀且不受系统校时跳变影响
                 if self._session_start_time > 0:
-                    self._session["run_seconds"] = max(self._session["run_seconds"], time.time() - self._session_start_time)
+                    self._session["run_seconds"] = max(
+                        self._session["run_seconds"],
+                        time.monotonic() - self._session_start_time,
+                    )
                 self._update_kpi_display()
                 # 保持趋势图 X 轴随真实时间自然流淌 (即使长时间无匹配，时间刻度也不会冻结)
                 is_sess = (self._current_view_mode == "session")
@@ -540,7 +543,7 @@ class DashboardPage(QScrollArea):
         """引擎启动完整生命周期 (显式清空本次日志队列，杜绝跨轮重复)."""
         try:
             self._running = True
-            self._session_start_time = time.time()  # 锚定自然时钟起点
+            self._session_start_time = time.monotonic()  # 锚定单调时钟起点
             self._current_view_mode = "session"
             self.btn_mode_session.setChecked(True)
             self.btn_mode_history.setChecked(False)
@@ -566,7 +569,10 @@ class DashboardPage(QScrollArea):
             return
         self._running = False
         if self._session_start_time > 0:
-            self._session["run_seconds"] = max(self._session["run_seconds"], time.time() - self._session_start_time)
+            self._session["run_seconds"] = max(
+                self._session["run_seconds"],
+                time.monotonic() - self._session_start_time,
+            )
             self._session_start_time = 0.0
 
         # 1. 数值合并
@@ -625,7 +631,7 @@ class DashboardPage(QScrollArea):
             self._session["last_cost_ms"] = data.get("last_cost_ms", 0.0)
             if "elapsed_sec" in data:
                 self._session["run_seconds"] = max(self._session["run_seconds"], float(data["elapsed_sec"]))
-                self._last_telemetry_time = time.time()
+                self._last_telemetry_time = time.monotonic()
             self._update_kpi_display()
         except Exception as e:
             logger.error(f"更新统计异常: {e}")
@@ -704,6 +710,58 @@ class DashboardPage(QScrollArea):
                     self._update_rank_display()
         except Exception as e:
             logger.error(f"触发记录异常: {e}")
+
+    @pyqtSlot(dict)
+    def on_partial_clicks_recorded(self, data: dict) -> None:
+        """补记连击中途被打断时已真实执行的物理点击与散点，不计入完整触发次数与均分 (Q12)."""
+        try:
+            if not isinstance(data, dict):
+                return
+            clicks = data.get("clicks") or []
+            if not clicks:
+                return
+            tname = data.get("name", "未命名")
+            click_cnt = len(clicks)
+            self._session["clicks"] += click_cnt
+            ts = self._session["task_stats"].setdefault(
+                tname, {"matches": 0, "clicks": 0, "total_score": 0.0}
+            )
+            ts["clicks"] += click_cnt
+
+            if not self._running:
+                self._history["total_clicks"] += click_cnt
+                hs = self._history["task_stats"].setdefault(
+                    tname, {"matches": 0, "clicks": 0, "total_score": 0.0}
+                )
+                hs["clicks"] += click_cnt
+
+            sw_px, sh_px = get_primary_screen_physical_size()
+            tstr = time.strftime("%H:%M:%S")
+            for pt in clicks:
+                if len(pt) >= 2:
+                    tx, ty = int(pt[0]), int(pt[1])
+                    nx, ny = normalize_click_physical(tx, ty, sw_px, sh_px)
+                    self._scatter_points.append(ScatterPoint(nx, ny, tx, ty, tname, tstr))
+
+            coord_str = f"{clicks[-1][0]},{clicks[-1][1]}"
+            text = f"{tstr} 中断补记「{tname}」· 已完成 {click_cnt} 次点击 · 末点 ({coord_str})"
+            self._session_logs.appendleft(text)
+            if not self._running:
+                self._history_logs.appendleft(text)
+                self._update_ui_display()
+                self._refresh_logs_display()
+            else:
+                self._update_kpi_display()
+                is_sess = (self._current_view_mode == "session")
+                self.scatter_chart.update_data(self._scatter_points, is_history=not is_sess)
+                if self._scatter_dialog and self._scatter_dialog.isVisible():
+                    self._scatter_dialog.update()
+                if self._current_view_mode == "session":
+                    self._refresh_logs_display()
+                if hasattr(self, "_rank_debounce_timer") and not self._rank_debounce_timer.isActive():
+                    self._rank_debounce_timer.start()
+        except Exception as e:
+            logger.error(f"部分点击补记异常: {e}")
 
     def export_stats_history(self) -> dict:
         """导出纯快照 (铁律：损坏早退；异常回退安全注入日志)."""

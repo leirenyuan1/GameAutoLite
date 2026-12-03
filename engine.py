@@ -21,22 +21,27 @@ class EngineThread(QThread):
     status_update = pyqtSignal(str)
     stop_condition_met = pyqtSignal(str)
     # ↑ 停止条件触发，参数为原因描述（空字符串表示正常停止）
-    stats_updated = pyqtSignal(dict)    # 增量遥测包
-    task_triggered = pyqtSignal(dict)   # 单次任务触发包
+    state_changed = pyqtSignal(dict)            # 结构化状态包
+    stop_condition_triggered = pyqtSignal(dict) # 结构化停止条件包
+    stats_updated = pyqtSignal(dict)            # 增量遥测包
+    task_triggered = pyqtSignal(dict)           # 单次任务触发包
 
     def __init__(self, task_configs: list[dict], scan_interval: int = 200,
                  move_speed: float = 1.0, click_speed: float = 1.0,
-                 stop_conditions: dict | None = None, parent=None):
+                 stop_conditions: dict | None = None, run_id: int = 0, parent=None):
         super().__init__(parent)
         self._task_configs = task_configs
         self._scan_interval = scan_interval
         self._move_speed = move_speed
         self._click_speed = click_speed
         self._stop_conditions = stop_conditions or {}
+        self._run_id = int(run_id)
         self._stop_event = threading.Event()
         self._template_cache: dict[str, object] = {}
         self._last_status_text: str = ""
+        self._last_state_key: tuple | None = None
         self.final_stats_delta: dict = {}
+        self.final_partial_clicks: dict | None = None
 
     def _emit_status(self, text: str) -> None:
         """相同状态文本不重复 emit 信号，防止高频重绘 (BUG-10)."""
@@ -44,12 +49,131 @@ class EngineThread(QThread):
             self._last_status_text = text
             self.status_update.emit(text)
 
+    def _emit_state(
+        self,
+        phase: str,
+        text: str,
+        task_name: str = "",
+        delay_ms: int = 0,
+        cooldown_ms: int = 0,
+    ) -> None:
+        """同时发射结构化状态信号与兼容文本信号."""
+        key = (phase, task_name, delay_ms, cooldown_ms)
+        if key != self._last_state_key:
+            self._last_state_key = key
+            self.state_changed.emit({
+                "run_id": self._run_id,
+                "phase": phase,
+                "task_name": task_name,
+                "delay_ms": delay_ms,
+                "cooldown_ms": cooldown_ms,
+            })
+        self._emit_status(text)
+
+    def _emit_stop_condition(
+        self,
+        kind: str,
+        reason: str,
+        task_name: str = "",
+        count: int = 0,
+        minutes: int | float = 0,
+    ) -> None:
+        """同时发射结构化停止事件信号与兼容文本信号."""
+        self.stop_condition_triggered.emit({
+            "run_id": self._run_id,
+            "kind": kind,
+            "task_name": task_name,
+            "count": count,
+            "minutes": minutes,
+            "reason": reason,
+        })
+        self.stop_condition_met.emit(reason)
+
+    @staticmethod
+    def _safe_positive_float(val) -> float:
+        if isinstance(val, bool) or val is None:
+            return 0.0
+        try:
+            num = float(val)
+            return num if num > 0 else 0.0
+        except (ValueError, TypeError, OverflowError):
+            return 0.0
+
+    def _check_time_deadlines(
+        self,
+        sc_enabled: bool,
+        cond2: dict,
+        cond4: dict,
+        start_mono: float,
+        last_match_mono: float,
+        include_idle: bool = True,
+    ) -> bool:
+        """检查条件二（运行时间）与条件四（无匹配超时）是否已到期，到期则发信号并置停."""
+        if not sc_enabled:
+            return False
+        now_mono = time.monotonic()
+        if cond2.get("enabled"):
+            limit_min = self._safe_positive_float(cond2.get("minutes"))
+            if limit_min > 0 and (now_mono - start_mono) / 60.0 >= limit_min:
+                self._emit_stop_condition(
+                    "run_time_limit",
+                    f"已运行 {cond2['minutes']} 分钟，自动停止",
+                    minutes=cond2["minutes"],
+                )
+                self._stop_event.set()
+                return True
+        if include_idle and cond4.get("enabled"):
+            idle_min = self._safe_positive_float(cond4.get("minutes"))
+            if idle_min > 0 and (now_mono - last_match_mono) / 60.0 >= idle_min:
+                self._emit_stop_condition(
+                    "no_match_timeout",
+                    f"{cond4['minutes']} 分钟无匹配，自动停止",
+                    minutes=cond4["minutes"],
+                )
+                self._stop_event.set()
+                return True
+        return False
+
+    def _sleep_until_or_stop(
+        self,
+        seconds: float,
+        sc_enabled: bool,
+        cond2: dict,
+        cond4: dict,
+        start_mono: float,
+        last_match_mono: float,
+        include_idle: bool = False,
+    ) -> bool:
+        """按剩余停止条件截止时间截断等待；返回 True 表示收到停止请求或条件到期."""
+        wait_sec = max(0.0, float(seconds))
+        max_rem: float | None = None
+        now_mono = time.monotonic()
+        if sc_enabled:
+            if cond2.get("enabled"):
+                limit_min = self._safe_positive_float(cond2.get("minutes"))
+                if limit_min > 0:
+                    rem2 = max(0.0, start_mono + limit_min * 60.0 - now_mono)
+                    max_rem = rem2 if max_rem is None else min(max_rem, rem2)
+            if include_idle and cond4.get("enabled"):
+                idle_min = self._safe_positive_float(cond4.get("minutes"))
+                if idle_min > 0:
+                    rem4 = max(0.0, last_match_mono + idle_min * 60.0 - now_mono)
+                    max_rem = rem4 if max_rem is None else min(max_rem, rem4)
+
+        actual_wait = min(wait_sec, max_rem) if max_rem is not None else wait_sec
+        self._sleep_interruptible(actual_wait)
+        if self._stop_event.is_set():
+            return True
+        return self._check_time_deadlines(
+            sc_enabled, cond2, cond4, start_mono, last_match_mono, include_idle=include_idle
+        )
+
     def run(self) -> None:
         try:
-            self._emit_status("运行中...")
-            start_time = time.time()
+            self._emit_state("scanning", "运行中...")
+            start_mono = time.monotonic()
             task_match_counts: dict[str, int] = {}
-            last_match_time = time.time()
+            last_match_mono = start_mono
             stop_image_template = None
             matched = False
 
@@ -57,7 +181,7 @@ class EngineThread(QThread):
             cycle_scan_delta = 0
             cycle_scan_cost_ms = 0.0
             last_scan_cost_ms = 0.0
-            last_stats_emit_time = time.time()
+            last_stats_emit_mono = start_mono
 
             sc = self._stop_conditions
             sc_enabled = sc.get("enabled", False)
@@ -74,26 +198,10 @@ class EngineThread(QThread):
 
             while not self._stop_event.is_set():
                 # ===== 停止条件检查（总开关开启时才检查）=====
-                if sc_enabled:
-                    # 条件二：运行时间
-                    if cond2.get("enabled"):
-                        elapsed_min = (time.time() - start_time) / 60.0
-                        if elapsed_min >= cond2["minutes"]:
-                            self.stop_condition_met.emit(
-                                f"已运行 {cond2['minutes']} 分钟，自动停止"
-                            )
-                            self._stop_event.set()
-                            break
-
-                    # 条件四：无匹配超时
-                    if cond4.get("enabled"):
-                        idle_min = (time.time() - last_match_time) / 60.0
-                        if idle_min >= cond4["minutes"]:
-                            self.stop_condition_met.emit(
-                                f"{cond4['minutes']} 分钟无匹配，自动停止"
-                            )
-                            self._stop_event.set()
-                            break
+                if self._check_time_deadlines(
+                    sc_enabled, cond2, cond4, start_mono, last_match_mono, include_idle=True
+                ):
+                    break
 
                 # 1. 截全屏 (开始记录纯扫描耗时起点)
                 t_scan_start = time.perf_counter()
@@ -101,8 +209,11 @@ class EngineThread(QThread):
                     screenshot = image_engine.take_screenshot()
                 except Exception as e:
                     logger.error(f"截图失败: {e}")
-                    self._emit_status("截图失败, 1秒后重试...")
-                    self._sleep_interruptible(1.0)
+                    self._emit_state("screenshot_error", "截图失败, 1秒后重试...")
+                    if self._sleep_until_or_stop(
+                        1.0, sc_enabled, cond2, cond4, start_mono, last_match_mono, include_idle=True
+                    ):
+                        break
                     continue
 
                 # 条件三：识别到指定图片（截图成功后、遍历任务前）
@@ -113,7 +224,7 @@ class EngineThread(QThread):
                         cycle_scan_delta += 1
                         cycle_scan_cost_ms += cost_ms
                         last_scan_cost_ms = cost_ms
-                        self.stop_condition_met.emit("识别到指定停止图片，自动停止")
+                        self._emit_stop_condition("image_match_stop", "识别到指定停止图片，自动停止")
                         self._stop_event.set()
                         break
 
@@ -147,25 +258,33 @@ class EngineThread(QThread):
                         cycle_scan_cost_ms += cost_ms
                         last_scan_cost_ms = cost_ms
 
-                        if time.time() - last_stats_emit_time >= 0.5 and cycle_scan_delta > 0:
+                        now_mono = time.monotonic()
+                        if now_mono - last_stats_emit_mono >= 0.5 and cycle_scan_delta > 0:
                             self.stats_updated.emit({
+                                "run_id": self._run_id,
                                 "scan_delta": cycle_scan_delta,
                                 "scan_cost_delta_ms": cycle_scan_cost_ms,
                                 "last_cost_ms": last_scan_cost_ms,
-                                "elapsed_sec": time.time() - start_time,
+                                "elapsed_sec": now_mono - start_mono,
                             })
                             cycle_scan_delta = 0
                             cycle_scan_cost_ms = 0.0
-                            last_stats_emit_time = time.time()
+                            last_stats_emit_mono = now_mono
 
-                        # 3. 匹配成功 → 随机延迟
+                        # 3. 匹配成功 → 随机延迟（受运行时限截止截断）
                         _dmin, _dmax = cfg["delay_min"], cfg["delay_max"]
                         delay_ms = random.randint(_dmin, max(_dmin, _dmax))
-                        self._emit_status(
-                            f"匹配到「{cfg['name']}」, 延迟 {delay_ms}ms 后点击"
+                        self._emit_state(
+                            "matched",
+                            f"匹配到「{cfg['name']}」, 延迟 {delay_ms}ms 后点击",
+                            task_name=cfg["name"],
+                            delay_ms=delay_ms,
                         )
-                        self._sleep_interruptible(delay_ms / 1000.0)
-                        if self._stop_event.is_set():
+                        if self._sleep_until_or_stop(
+                            delay_ms / 1000.0,
+                            sc_enabled, cond2, cond4, start_mono, last_match_mono,
+                            include_idle=False,
+                        ):
                             break
 
                         # 预先计算冷却时间
@@ -212,16 +331,24 @@ class EngineThread(QThread):
                         except Exception as e:
                             logger.error(f"点击失败: {e}")
 
-                        # 移动或点击途中若被打断，立即跳出循环，绝不误发射触发包
+                        # 移动或点击途中若被打断：不发射完整触发包，但若已有部分落点则留给主线程补记点击数 (Q12)
                         if self._stop_event.is_set():
+                            if click_results:
+                                self.final_partial_clicks = {
+                                    "run_id": self._run_id,
+                                    "name": cfg["name"],
+                                    "clicks": list(click_results),
+                                    "score": round(score * 100, 1),
+                                }
                             break
 
-                        # 若未产生任何有效点击（如中途打断或底层失败），不发射触发记录
+                        # 若未产生任何有效点击（如底层失败），不发射触发记录
                         if not click_results:
                             continue
 
                         # 紧贴点击完成之后立即发射单次任务触发包
                         self.task_triggered.emit({
+                            "run_id": self._run_id,
                             "name": cfg["name"],
                             "score": round(score * 100, 1),
                             "clicks": click_results,
@@ -229,35 +356,44 @@ class EngineThread(QThread):
                             "cooldown_ms": cooldown_ms,
                         })
 
-                        if self._stop_event.is_set():
-                            break
-
-                        # 5. 点击后冷却
-                        self._emit_status(
-                            f"点击完成, 冷却 {cooldown_ms}ms"
-                        )
-                        if cooldown_ms > 0:
-                            self._sleep_interruptible(cooldown_ms / 1000.0)
-                        if self._stop_event.is_set():
-                            break
-
                         matched = True
+                        # 匹配成功后立即重置无匹配计时器（避免冷却计入空转时间）
+                        last_match_mono = time.monotonic()
 
-                        # 匹配成功后重置无匹配计时器
-                        last_match_time = time.time()
-
-                        # 条件一：任务执行次数
+                        # 条件一：任务执行次数（达标即停，不再空等完整冷却）
                         if sc_enabled and cond1.get("enabled"):
                             task_name = cfg["name"]
                             target_name = cond1.get("task_name", "")
                             if task_name == target_name:
                                 task_match_counts[task_name] = task_match_counts.get(task_name, 0) + 1
                                 if task_match_counts[task_name] >= cond1["count"]:
-                                    self.stop_condition_met.emit(
-                                        f"「{task_name}」已执行 {cond1['count']} 次，自动停止"
+                                    self._emit_stop_condition(
+                                        "task_exec_count",
+                                        f"「{task_name}」已执行 {cond1['count']} 次，自动停止",
+                                        task_name=task_name,
+                                        count=cond1["count"],
                                     )
                                     self._stop_event.set()
                                     break
+
+                        if self._check_time_deadlines(
+                            sc_enabled, cond2, cond4, start_mono, last_match_mono, include_idle=False
+                        ):
+                            break
+
+                        # 5. 点击后冷却（受运行时限截止截断）
+                        self._emit_state(
+                            "cooldown",
+                            f"点击完成, 冷却 {cooldown_ms}ms",
+                            task_name=cfg["name"],
+                            cooldown_ms=cooldown_ms,
+                        )
+                        if cooldown_ms > 0 and self._sleep_until_or_stop(
+                            cooldown_ms / 1000.0,
+                            sc_enabled, cond2, cond4, start_mono, last_match_mono,
+                            include_idle=False,
+                        ):
+                            break
 
                         # 6. 本轮结束, 跳出任务循环, 回到步骤1
                         break
@@ -268,34 +404,42 @@ class EngineThread(QThread):
                     cycle_scan_cost_ms += cost_ms
                     last_scan_cost_ms = cost_ms
 
-                    if time.time() - last_stats_emit_time >= 0.5 and cycle_scan_delta > 0:
+                    now_mono = time.monotonic()
+                    if now_mono - last_stats_emit_mono >= 0.5 and cycle_scan_delta > 0:
                         self.stats_updated.emit({
+                            "run_id": self._run_id,
                             "scan_delta": cycle_scan_delta,
                             "scan_cost_delta_ms": cycle_scan_cost_ms,
                             "last_cost_ms": last_scan_cost_ms,
-                            "elapsed_sec": time.time() - start_time,
+                            "elapsed_sec": now_mono - start_mono,
                         })
                         cycle_scan_delta = 0
                         cycle_scan_cost_ms = 0.0
-                        last_stats_emit_time = time.time()
+                        last_stats_emit_mono = now_mono
 
-                    self._emit_status("运行中...")
+                    self._emit_state("scanning", "运行中...")
                     if self._scan_interval > 0:
-                        self._sleep_interruptible(self._scan_interval / 1000.0)
+                        if self._sleep_until_or_stop(
+                            self._scan_interval / 1000.0,
+                            sc_enabled, cond2, cond4, start_mono, last_match_mono,
+                            include_idle=True,
+                        ):
+                            break
 
             # 循环退出后若有余量，缓存到实例属性供主线程原子结算，无需重复 emit 避免多线程时序下重复累加
             if cycle_scan_delta > 0:
                 delta_pkt = {
+                    "run_id": self._run_id,
                     "scan_delta": cycle_scan_delta,
                     "scan_cost_delta_ms": cycle_scan_cost_ms,
                     "last_cost_ms": last_scan_cost_ms,
-                    "elapsed_sec": time.time() - start_time,
+                    "elapsed_sec": time.monotonic() - start_mono,
                 }
                 self.final_stats_delta = delta_pkt
                 cycle_scan_delta = 0
                 cycle_scan_cost_ms = 0.0
 
-            self._emit_status("已停止")
+            self._emit_state("stopped", "已停止")
         finally:
             image_engine.close_thread_sct()
 

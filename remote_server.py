@@ -12,7 +12,7 @@ import cv2
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from socketserver import ThreadingMixIn
 from urllib.parse import urlparse
-from PyQt6.QtCore import QMetaObject, Qt
+from PyQt6.QtCore import QMetaObject, Q_ARG, Qt
 
 from image_engine import take_screenshot, close_thread_sct
 from pages.remote_template import MOBILE_HTML_TEMPLATE
@@ -34,13 +34,21 @@ class StatusHandler(BaseHTTPRequestHandler):
         """禁用默认日志输出"""
         pass
     
+    def _safe_write(self, data: bytes) -> bool:
+        """安全写入响应体，客户端主动断连时静默退出."""
+        try:
+            self.wfile.write(data)
+            return True
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+            return False
+
     def send_json(self, data, code=200):
         """发送JSON响应（默认200, no-store 防止被缓存）"""
         self.send_response(code)
         self.send_header('Content-Type', 'application/json; charset=utf-8')
         self.send_header('Cache-Control', 'no-store')
         self.end_headers()
-        self.wfile.write(json.dumps(data, ensure_ascii=False).encode('utf-8'))
+        self._safe_write(json.dumps(data, ensure_ascii=False).encode('utf-8'))
 
     def _authorized(self) -> bool:
         """校验 X-Auth-Token 是否等于服务器当前 token（恒时比较）.
@@ -66,7 +74,7 @@ class StatusHandler(BaseHTTPRequestHandler):
             self.send_header('Content-Type', 'text/html; charset=utf-8')
             self.send_header('Cache-Control', 'no-store')
             self.end_headers()
-            self.wfile.write(MOBILE_HTML_TEMPLATE.encode('utf-8'))
+            self._safe_write(MOBILE_HTML_TEMPLATE.encode('utf-8'))
         elif path == '/ping':
             # 豁免鉴权: 连通性探测, 无敏感数据
             self.send_json({"status": "ok"})
@@ -87,19 +95,49 @@ class StatusHandler(BaseHTTPRequestHandler):
             self.send_error(404)
 
     def do_POST(self):
-        path = urlparse(self.path).path
+        parsed = urlparse(self.path)
+        path = parsed.path
 
         if path == '/toggle':
             if not self._authorized():
                 self.send_unauthorized()
                 return
+            action = "toggle"
+            if parsed.query:
+                for part in parsed.query.split("&"):
+                    if part.startswith("action="):
+                        val = part.split("=", 1)[1].strip().lower()
+                        if val in ("start", "stop", "toggle"):
+                            action = val
+            try:
+                content_len = int(self.headers.get("Content-Length", "0") or "0")
+            except ValueError:
+                content_len = 0
+            if 0 < content_len <= 4096:
+                try:
+                    raw_body = self.rfile.read(content_len)
+                    body = json.loads(raw_body.decode("utf-8"))
+                    if isinstance(body, dict):
+                        val = str(body.get("action", "")).strip().lower()
+                        if val in ("start", "stop", "toggle"):
+                            action = val
+                except Exception:
+                    pass
             main_win = self.server.main_window
-            QMetaObject.invokeMethod(
-                main_win,
-                "_toggle_engine",
-                Qt.ConnectionType.QueuedConnection
-            )
-            self.send_json({"status": "ok"})
+            if hasattr(main_win, "_handle_remote_action"):
+                QMetaObject.invokeMethod(
+                    main_win,
+                    "_handle_remote_action",
+                    Qt.ConnectionType.QueuedConnection,
+                    Q_ARG(str, action),
+                )
+            else:
+                QMetaObject.invokeMethod(
+                    main_win,
+                    "_toggle_engine",
+                    Qt.ConnectionType.QueuedConnection,
+                )
+            self.send_json({"status": "ok", "action": action})
         else:
             self.send_error(404)
     
@@ -118,7 +156,7 @@ class StatusHandler(BaseHTTPRequestHandler):
                 self.send_response(500)
                 self.send_header('Content-Type', 'text/plain; charset=utf-8')
                 self.end_headers()
-                self.wfile.write(f"截图失败: {e}".encode('utf-8'))
+                self._safe_write(f"截图失败: {e}".encode('utf-8'))
                 return
             # 数据准备成功，发送200
             self.send_response(200)
@@ -126,7 +164,7 @@ class StatusHandler(BaseHTTPRequestHandler):
             self.send_header('Content-Length', str(len(data)))
             self.send_header('Cache-Control', 'no-store')
             self.end_headers()
-            self.wfile.write(data)
+            self._safe_write(data)
         finally:
             close_thread_sct()
 

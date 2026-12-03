@@ -28,6 +28,7 @@ from styles.qss import get_global_qss
 from styles.icons import set_label_icon, ICON_STATUS
 from engine import EngineThread
 import config_manager
+import image_engine
 from config_manager import (
     save_config, load_config, load_config_result, CONFIG_FILE, SCREENSHOTS_DIR,
 )
@@ -61,6 +62,8 @@ class MainWindow(QMainWindow):
         self._stop_by_condition = False  # 条件停止标志
         self._manual_stop = False  # 手动停止标志
         self._engine_dying = False  # 旧引擎线程退出中标志（wait 超时兜底防御）
+        self._run_generation: int = 0  # 运行代次标识（过滤旧线程滞后信号 Q04）
+        self._last_condition_stop_mono: float = 0.0  # 条件停机时间（防瞬间按热键误重启）
         self._moveAnimating = False
         self._suppress_floating = False  # 抑制悬浮窗（截图/选取区域时）
         self._is_selecting = False  # 选区互斥状态锁（防并发框选与热键竞态）
@@ -364,38 +367,80 @@ class MainWindow(QMainWindow):
             self._auto_minimized = False
             self.showNormal()
 
+    def _disconnect_engine_signals(self, engine: EngineThread | None) -> None:
+        """安全断开引擎线程全部信号（含新旧兼容信号）."""
+        if not engine:
+            return
+        for sig_name in (
+            "status_update",
+            "finished",
+            "stop_condition_met",
+            "state_changed",
+            "stop_condition_triggered",
+            "stats_updated",
+            "task_triggered",
+        ):
+            sig = getattr(engine, sig_name, None)
+            if sig:
+                try:
+                    sig.disconnect()
+                except Exception:
+                    pass
+
+    def _finalize_stopped_engine(self, engine: EngineThread | None) -> bool:
+        """原子收割已停止引擎线程的扫描余量与中断部分点击 (BUG-01, Q12). 返回是否有补记."""
+        if engine is None or not hasattr(self, "_dashboard_page"):
+            return False
+        harvested = False
+        delta = getattr(engine, "final_stats_delta", None)
+        if delta:
+            self._dashboard_page.on_stats_updated(delta)
+            engine.final_stats_delta = {}
+            harvested = True
+        partial = getattr(engine, "final_partial_clicks", None)
+        if partial:
+            self._dashboard_page.on_partial_clicks_recorded(partial)
+            engine.final_partial_clicks = None
+            harvested = True
+        return harvested
+
+    @pyqtSlot(dict)
+    def _on_stop_condition_triggered(self, payload: dict) -> None:
+        """结构化停止条件触发槽函数，带运行代次隔离."""
+        if not isinstance(payload, dict):
+            return
+        run_id = payload.get("run_id", 0)
+        if run_id and run_id != self._run_generation:
+            return
+        self._stop_condition_common(str(payload.get("reason", "")), struct_payload=payload)
+
     def _on_stop_condition_met(self, reason: str) -> None:
+        """兼容旧文本停止条件信号."""
+        self._stop_condition_common(reason, struct_payload=None)
+
+    def _stop_condition_common(self, reason: str, struct_payload: dict | None = None) -> None:
         """停止条件触发 (BUG-06: 消除桌面中央阻塞弹窗，状态持久化至侧边栏与手机端)."""
         if self._manual_stop:
             return
         self._stop_by_condition = True
+        self._last_condition_stop_mono = time.monotonic()
 
         if self._engine:
-            for sig in (
-                self._engine.status_update,
-                self._engine.finished,
-                self._engine.stop_condition_met,
-                getattr(self._engine, "stats_updated", None),
-                getattr(self._engine, "task_triggered", None),
-            ):
-                if sig:
-                    try:
-                        sig.disconnect()
-                    except Exception:
-                        pass
-            self._engine.stop()
-            if self._engine.isRunning() and not self._engine.wait(3000):
-                # 兜底：线程未在 3 秒内退出（仅当未来新增更长的不可打断操作才会走到这里）
+            old_engine = self._engine
+            self._disconnect_engine_signals(old_engine)
+            old_engine.stop()
+            if old_engine.isRunning() and not old_engine.wait(3000):
                 logger.error("引擎线程未在 3 秒内退出，进入等待退出状态")
                 self._engine_dying = True
-                self._engine.finished.connect(self._on_dying_engine_finished)  # 线程真正退出后再清理
+                old_engine.finished.connect(
+                    lambda eng=old_engine: self._on_dying_engine_finished(eng)
+                )
+                if not old_engine.isRunning():
+                    self._on_dying_engine_finished(old_engine)
+            else:
+                self._finalize_stopped_engine(old_engine)
 
-            # 补齐最后一包遥测余量（无论线程此时是否已自然结束均安全读取，杜绝跳过）
-            if hasattr(self, "_dashboard_page") and getattr(self._engine, "final_stats_delta", None):
-                self._dashboard_page.on_stats_updated(self._engine.final_stats_delta)
-                self._engine.final_stats_delta = {}
-
-        self._apply_condition_stop_ui(reason)
+        self._apply_condition_stop_ui(reason, struct_payload=struct_payload)
 
     def _set_sidebar_icon(self, idx: int, key: str, color: str | None = None) -> None:
         """
@@ -414,13 +459,70 @@ class MainWindow(QMainWindow):
     def _parse_stop_reason_lines(reason: str) -> tuple[str, str, str, str, str, str]:
         return StopConditionsPage.parse_stop_reason_lines(reason)
 
-    def _apply_condition_stop_ui(self, reason: str = "") -> None:
+    def _format_stop_condition_lines(
+        self,
+        reason: str,
+        struct_payload: dict | None = None,
+    ) -> tuple[str, str, str, str, str, str]:
+        """优先从结构化停止事件生成三行呈现，兜底回退正则解析 (Q38)."""
+        if isinstance(struct_payload, dict) and struct_payload.get("kind"):
+            kind = struct_payload.get("kind")
+            if kind == "task_exec_count":
+                task_name = str(struct_payload.get("task_name", ""))
+                count = struct_payload.get("count", 0)
+                display_name = task_name if len(task_name) <= 5 else task_name[:4] + "…"
+                return (
+                    f"任务：「{display_name}」",
+                    "info",
+                    CLR_STATUS_WARN,
+                    f"累计已执行 {count} 次",
+                    "check",
+                    CLR_BTN_SUCCESS,
+                )
+            if kind == "run_time_limit":
+                minutes = struct_payload.get("minutes", 0)
+                return (
+                    "挂机时长达标",
+                    "info",
+                    CLR_STATUS_WARN,
+                    f"已达到 {minutes} 分钟",
+                    "timer",
+                    CLR_STATUS_WARN,
+                )
+            if kind == "image_match_stop":
+                return (
+                    "目标图片命中",
+                    "info",
+                    CLR_STATUS_WARN,
+                    "检测到停止图",
+                    "check",
+                    CLR_BTN_SUCCESS,
+                )
+            if kind == "no_match_timeout":
+                minutes = struct_payload.get("minutes", 0)
+                return (
+                    "画面无任何匹配",
+                    "info",
+                    CLR_STATUS_WARN,
+                    f"已空转 {minutes} 分钟",
+                    "hourglass",
+                    CLR_STATUS_WARN,
+                )
+        return self._parse_stop_reason_lines(reason)
+
+    def _apply_condition_stop_ui(
+        self,
+        reason: str = "",
+        struct_payload: dict | None = None,
+    ) -> None:
         """更新状态栏为条件停止 + 同步悬浮窗 + 恢复窗口 (BUG-06, 方案A结构化呈现)."""
         self.sidebar.set_engine_running(False)  # 必须置为 False，确保手机端 is_running 匹配
         self.sidebar.status_line1.setText("已自动停止")
         self._set_sidebar_icon(1, "octagon", CLR_STATUS_WARN)
 
-        line2_text, icon2_key, icon2_color, line3_text, icon3_key, icon3_color = self._parse_stop_reason_lines(reason)
+        line2_text, icon2_key, icon2_color, line3_text, icon3_key, icon3_color = (
+            self._format_stop_condition_lines(reason, struct_payload=struct_payload)
+        )
 
         self.sidebar.status_line2.setText(line2_text)
         self._set_sidebar_icon(2, icon2_key, icon2_color)
@@ -676,6 +778,25 @@ class MainWindow(QMainWindow):
     # ---- 引擎启停 ----
 
     def _on_toggle_clicked(self) -> None:
+        self._last_condition_stop_mono = 0.0
+        self._toggle_engine()
+
+    @pyqtSlot(str)
+    def _handle_remote_action(self, action: str) -> None:
+        """处理来自远程监控的显式启停或切换指令（防条件停机瞬间反向误启动 Q04）."""
+        if self._suppress_floating or getattr(self, "_is_selecting", False):
+            return
+        act = (action or "toggle").strip().lower()
+        running = bool(self._engine and self._engine.isRunning())
+        if act == "stop":
+            if running:
+                self._stop_engine()
+            return
+        if act == "start":
+            if not running:
+                self._last_condition_stop_mono = 0.0
+                self._start_engine()
+            return
         self._toggle_engine()
 
     @pyqtSlot()
@@ -686,6 +807,10 @@ class MainWindow(QMainWindow):
         if self._engine and self._engine.isRunning():
             self._stop_engine()
         else:
+            if (self._last_condition_stop_mono > 0
+                    and (time.monotonic() - self._last_condition_stop_mono) < 0.8):
+                logger.info("条件刚自动停止，忽略 800ms 内的热键切换以防误重启")
+                return
             self._start_engine()
 
     def _start_engine(self) -> None:
@@ -776,28 +901,50 @@ class MainWindow(QMainWindow):
         # ---- 停止条件处理 ----
         self._stop_by_condition = False
         self._manual_stop = False
+        self._last_condition_stop_mono = 0.0
         stop_conditions = self._global_settings.get("stop_conditions", {"enabled": False})
+        effective_sc = copy.deepcopy(stop_conditions) if isinstance(stop_conditions, dict) else {"enabled": False}
 
         # 警告 tooltip 无条件预清理（P2-6 / R5）
         self.sidebar.nav_stop.setToolTip("")
-        if stop_conditions.get("enabled"):
+        if effective_sc.get("enabled"):
             warnings: list[str] = []
-            cond1 = stop_conditions.get("task_exec_count", {})
-            if cond1.get("enabled"):
+            cond1 = effective_sc.get("task_exec_count", {})
+            if isinstance(cond1, dict) and cond1.get("enabled"):
                 task_name = cond1.get("task_name", "")
                 config_names = [c["name"] for c in configs]
                 if task_name not in config_names:
-                    warnings.append(f"条件一引用的任务「{task_name}」不存在或未配置完整，该条件将不会生效")
-                    stop_conditions["task_exec_count"]["enabled"] = False
-            cond3 = stop_conditions.get("image_match_stop", {})
-            if cond3.get("enabled"):
+                    warnings.append(f"条件一引用的任务「{task_name}」不存在、未启用或未配置完整，该条件将不会生效")
+                    cond1["enabled"] = False
+            cond3 = effective_sc.get("image_match_stop", {})
+            if isinstance(cond3, dict) and cond3.get("enabled"):
                 img_path = cond3.get("image_path", "")
                 if not img_path or not os.path.exists(img_path):
                     warnings.append("条件三的图片文件不存在或已被移动，该条件将不会生效")
-                    stop_conditions["image_match_stop"]["enabled"] = False
+                    cond3["enabled"] = False
+                elif image_engine.load_template(img_path) is None:
+                    warnings.append("条件三的图片文件无法解码，该条件将不会生效")
+                    cond3["enabled"] = False
             if warnings:
                 self.sidebar.nav_stop.setToolTip(f"停止条件警告: {'; '.join(warnings)}")
                 logger.warning(f"停止条件警告: {'; '.join(warnings)}")
+                any_active_cond = any(
+                    isinstance(effective_sc.get(k), dict) and effective_sc[k].get("enabled", False)
+                    for k in ("task_exec_count", "run_time_limit", "image_match_stop", "no_match_timeout")
+                )
+                if not any_active_cond and QApplication.platformName() != "offscreen" and self.isVisible():
+                    msg = self._styled_msgbox()
+                    msg.setWindowTitle("停止条件均未生效")
+                    msg.setText(
+                        "已启用停止条件，但当前所选子条件均无法生效：\n"
+                        + "\n".join(f"• {w}" for w in warnings)
+                        + "\n\n是否仍以「无停止条件」继续运行？"
+                    )
+                    btn_go = msg.addButton("继续运行", QMessageBox.ButtonRole.AcceptRole)
+                    msg.addButton("取消", QMessageBox.ButtonRole.RejectRole)
+                    self._exec_msgbox_centered(msg)
+                    if msg.clickedButton() != btn_go:
+                        return
 
         self._save_config(notify_on_error=True)  # 参数校验全部通过后自动存盘 (BUG-09)
         # 启动前安全清理所有卡片上的测试高亮浮窗
@@ -806,20 +953,22 @@ class MainWindow(QMainWindow):
                 c.close_highlight_overlay()
         self._set_engine_controls_locked(True)  # 启动前统一锁定卡片与条件页 (BUG-09)
 
+        self._run_generation += 1
+        run_id = self._run_generation
         self._engine = EngineThread(
             configs,
             scan_interval=self._global_settings.get("scan_interval", 200),
             move_speed=self._global_settings.get("move_speed", 1.0),
             click_speed=self._global_settings.get("click_speed", 1.0),
-            stop_conditions=stop_conditions,
+            stop_conditions=effective_sc,
+            run_id=run_id,
         )
-        self._engine.status_update.connect(self._on_status_update)
-        self._engine.finished.connect(self._on_engine_finished)
-        self._engine.stop_condition_met.connect(self._on_stop_condition_met)
+        self._engine.state_changed.connect(self._on_engine_state_changed)
+        self._engine.finished.connect(lambda rid=run_id: self._on_engine_finished(rid))
+        self._engine.stop_condition_triggered.connect(self._on_stop_condition_triggered)
         if hasattr(self, "_dashboard_page"):
-            self._engine.stats_updated.connect(self._dashboard_page.on_stats_updated)
-            self._engine.task_triggered.connect(self._dashboard_page.on_task_triggered)
-            self._engine.stats_updated.connect(self._on_engine_stats_updated)
+            self._engine.stats_updated.connect(self._on_engine_stats_routed)
+            self._engine.task_triggered.connect(self._on_engine_task_routed)
             self._dashboard_page.on_engine_started()
 
         # 主线程同步重置侧边栏 3 行状态文本与图标（消除首帧跳变 FIX-02）
@@ -840,78 +989,86 @@ class MainWindow(QMainWindow):
             self._auto_minimized = True
             self.showMinimized()
 
+    @pyqtSlot(dict)
+    def _on_engine_stats_routed(self, data: dict) -> None:
+        if not isinstance(data, dict):
+            return
+        run_id = data.get("run_id", 0)
+        if run_id and run_id != self._run_generation:
+            return
+        if hasattr(self, "_dashboard_page"):
+            self._dashboard_page.on_stats_updated(data)
+        self._on_engine_stats_updated(data)
+
+    @pyqtSlot(dict)
+    def _on_engine_task_routed(self, data: dict) -> None:
+        if not isinstance(data, dict):
+            return
+        run_id = data.get("run_id", 0)
+        if run_id and run_id != self._run_generation:
+            return
+        if hasattr(self, "_dashboard_page"):
+            self._dashboard_page.on_task_triggered(data)
+
     def _stop_engine(self) -> None:
         self._manual_stop = True
         if self._engine:
-            for sig in (
-                self._engine.status_update,
-                self._engine.finished,
-                self._engine.stop_condition_met,
-                getattr(self._engine, "stats_updated", None),
-                getattr(self._engine, "task_triggered", None),
-            ):
-                if sig:
-                    try:
-                        sig.disconnect()
-                    except Exception:
-                        pass
-            self._engine.stop()
-            if not self._engine.wait(3000):
-                # 兜底：线程未在 3 秒内退出（仅当未来新增更长的不可打断操作才会走到这里）
+            old_engine = self._engine
+            self._disconnect_engine_signals(old_engine)
+            old_engine.stop()
+            if not old_engine.wait(3000):
                 logger.error("引擎线程未在 3 秒内退出，进入等待退出状态")
                 self._engine_dying = True
-                self._engine.finished.connect(self._on_dying_engine_finished)  # 线程真正退出后再清理
-
-            # 补齐最后一包遥测余量（BUG-01 修复：防停止时最后一包扫描数据丢弃）
-            if hasattr(self, "_dashboard_page") and getattr(self._engine, "final_stats_delta", None):
-                self._dashboard_page.on_stats_updated(self._engine.final_stats_delta)
-                self._engine.final_stats_delta = {}
+                old_engine.finished.connect(
+                    lambda eng=old_engine: self._on_dying_engine_finished(eng)
+                )
+                if not old_engine.isRunning():
+                    self._on_dying_engine_finished(old_engine)
+            else:
+                self._finalize_stopped_engine(old_engine)
 
         self._on_engine_finished()  # 幂等，超时/正常都执行，保证 UI 不卡在"运行中"
 
-    def _on_status_update(self, text: str) -> None:
+    def _apply_state_to_sidebar(
+        self,
+        phase: str,
+        task_name: str = "",
+        delay_ms: int = 0,
+        cooldown_ms: int = 0,
+    ) -> None:
+        """统一根据阶段更新侧边栏三行状态、悬浮窗与远程缓存."""
         sb = self.sidebar
-
-        if "运行中" in text:
+        if phase == "scanning":
             sb.status_line1.setText("运行中")
             self._set_sidebar_icon(1, "zap", CLR_BTN_SUCCESS)
             sb.status_line2.setText("监测中...")
             self._set_sidebar_icon(2, "search", CLR_TEXT_SUB)
             sb.status_line3.setText("—")
             self._set_sidebar_icon(3, "timer", CLR_TEXT_SUB)
-
-        elif "匹配到" in text:
-            m = re.search(r'匹配到「(.*?)」.*?(\d+)ms', text)
-            name = m.group(1) if m else "目标"
-            delay = m.group(2) if m else "?"
+        elif phase == "matched":
             sb.status_line1.setText("运行中")
             self._set_sidebar_icon(1, "zap", CLR_BTN_SUCCESS)
-            sb.status_line2.setText(f"识别: {name}")
+            sb.status_line2.setText(f"识别: {task_name or '目标'}")
             self._set_sidebar_icon(2, "target", CLR_BTN_SUCCESS)
-            sb.status_line3.setText(f"延迟 {delay}ms")
+            sb.status_line3.setText(f"延迟 {delay_ms}ms")
             self._set_sidebar_icon(3, "timer", CLR_TEXT_SUB)
-
-        elif "点击完成" in text:
-            m = re.search(r'冷却 (\d+)ms', text)
-            cd = m.group(1) if m else "?"
+        elif phase == "cooldown":
             sb.status_line1.setText("运行中")
             self._set_sidebar_icon(1, "zap", CLR_BTN_SUCCESS)
             sb.status_line2.setText("点击完成")
             self._set_sidebar_icon(2, "mouse", CLR_BTN_SUCCESS)
-            sb.status_line3.setText(f"冷却 {cd}ms")
+            sb.status_line3.setText(f"冷却 {cooldown_ms}ms")
             self._set_sidebar_icon(3, "timer", CLR_STATUS_WARN)
-
-        elif "截图失败" in text:
+        elif phase == "screenshot_error":
             sb.status_line1.setText("异常")
             self._set_sidebar_icon(1, "alert-triangle", CLR_BTN_DANGER)
             sb.status_line2.setText("截图失败")
             self._set_sidebar_icon(2, "camera", CLR_BTN_DANGER)
             sb.status_line3.setText("1s 后重试")
             self._set_sidebar_icon(3, "timer", CLR_TEXT_SUB)
-
-        elif "已停止" in text or "无可用任务" in text:
+        elif phase == "stopped":
             if self._stop_by_condition:
-                self._update_remote_status_cache()  # 插入点A
+                self._update_remote_status_cache()
                 return
             sb.status_line1.setText("就绪")
             self._set_sidebar_icon(1, "zap", CLR_TEXT_SUB)
@@ -920,12 +1077,46 @@ class MainWindow(QMainWindow):
             sb.status_line3.setText("—")
             self._set_sidebar_icon(3, "timer", CLR_TEXT_SUB)
 
-        # 同步到悬浮窗（如果可见）
         if self._floating_widget and self._floating_widget.isVisible():
             self._floating_widget.sync_from_sidebar(sb)
-        self._update_remote_status_cache()  # 插入点B
+        self._update_remote_status_cache()
 
-    def _on_engine_finished(self) -> None:
+    @pyqtSlot(dict)
+    def _on_engine_state_changed(self, payload: dict) -> None:
+        """结构化引擎状态槽函数（按 run_id 过滤过期事件 Q04/Q38）."""
+        if not isinstance(payload, dict):
+            return
+        run_id = payload.get("run_id", 0)
+        if run_id and run_id != self._run_generation:
+            return
+        self._apply_state_to_sidebar(
+            str(payload.get("phase", "")),
+            task_name=str(payload.get("task_name", "")),
+            delay_ms=int(payload.get("delay_ms", 0) or 0),
+            cooldown_ms=int(payload.get("cooldown_ms", 0) or 0),
+        )
+
+    def _on_status_update(self, text: str) -> None:
+        """兼容旧文本状态的解析入口，前缀/尾部精确锚定防任务名误判."""
+        if text.startswith("运行中"):
+            self._apply_state_to_sidebar("scanning")
+        elif text.startswith("匹配到「"):
+            m = re.match(r'^匹配到「(.*)」, 延迟 (\d+)ms 后点击$', text)
+            name = m.group(1) if m else "目标"
+            delay = int(m.group(2)) if m else 0
+            self._apply_state_to_sidebar("matched", task_name=name, delay_ms=delay)
+        elif text.startswith("点击完成"):
+            m = re.match(r'^点击完成, 冷却 (\d+)ms$', text)
+            cd = int(m.group(1)) if m else 0
+            self._apply_state_to_sidebar("cooldown", cooldown_ms=cd)
+        elif text.startswith("截图失败"):
+            self._apply_state_to_sidebar("screenshot_error")
+        elif text == "已停止" or text.startswith("无可用任务"):
+            self._apply_state_to_sidebar("stopped")
+
+    def _on_engine_finished(self, run_id: int | None = None) -> None:
+        if run_id is not None and run_id != self._run_generation:
+            return
         if self._stop_by_condition:
             return
 
@@ -956,10 +1147,18 @@ class MainWindow(QMainWindow):
         self._update_remote_status_cache()  # 插入点C
         self._set_engine_controls_locked(False)
 
-    def _on_dying_engine_finished(self) -> None:
-        """wait 超时后旧引擎线程真正退出时的清理（此时线程已结束，可安全置 None）。"""
-        self._engine = None
-        self._engine_dying = False
+    def _on_dying_engine_finished(self, engine: EngineThread | None = None) -> None:
+        """wait 超时后旧引擎线程真正退出时的幂等清理（补收尾包并解锁重启）."""
+        target = engine or self._engine
+        harvested = self._finalize_stopped_engine(target)
+        if harvested:
+            self._update_remote_status_cache()
+        if engine is None or self._engine is engine:
+            self._engine = None
+            self._engine_dying = False
+            if not self.sidebar.is_running() and self.sidebar.status_line1.text() == "引擎正在退出":
+                self.sidebar.status_line1.setText("就绪")
+                self._set_sidebar_icon(1, "zap", CLR_TEXT_SUB)
 
     def _collect_task_configs(self) -> list[dict]:
         configs = []
@@ -1403,25 +1602,11 @@ class MainWindow(QMainWindow):
             if hasattr(card, "close_highlight_overlay"):
                 card.close_highlight_overlay()
         if self._engine and self._engine.isRunning():
-            for sig in (
-                self._engine.status_update,
-                self._engine.finished,
-                self._engine.stop_condition_met,
-                getattr(self._engine, "stats_updated", None),
-                getattr(self._engine, "task_triggered", None),
-            ):
-                if sig:
-                    try:
-                        sig.disconnect()
-                    except Exception:
-                        pass
+            self._disconnect_engine_signals(self._engine)
             self._engine.stop()
             if not self._engine.wait(3000):
                 logger.error("引擎线程未在 3 秒内退出，进程即将结束")
-            # 补齐最后一包遥测余量（BUG-01 修复：防窗口关闭时最后一包扫描数据丢弃）
-            if hasattr(self, "_dashboard_page") and getattr(self._engine, "final_stats_delta", None):
-                self._dashboard_page.on_stats_updated(self._engine.final_stats_delta)
-                self._engine.final_stats_delta = {}
+            self._finalize_stopped_engine(self._engine)
             if hasattr(self, "_dashboard_page"):
                 self._dashboard_page.on_engine_stopped()
 

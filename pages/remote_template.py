@@ -148,12 +148,23 @@ MOBILE_HTML_TEMPLATE = """<!DOCTYPE html>
     <script>
         let refreshInterval = 2000;
         let timer = null;
+        let lastRunningState = false;
+
+        function safeGetToken() {
+            try { return localStorage.getItem('rm_token') || ''; } catch (e) { return ''; }
+        }
+        function safeSetToken(val) {
+            try { localStorage.setItem('rm_token', val); } catch (e) {}
+        }
+        function safeRemoveToken() {
+            try { localStorage.removeItem('rm_token'); } catch (e) {}
+        }
 
         // ===== 令牌鉴权状态机 =====
         // idle:  无 token / 401 -> 停轮询, 显示令牌输入卡
         // checking: 有 token 首次校验中（一次性请求）
         // valid: 校验通过 -> 恢复轮询
-        let token = location.hash.startsWith('#tk=') ? location.hash.slice(4) : (localStorage.getItem('rm_token') || '');
+        let token = location.hash.startsWith('#tk=') ? location.hash.slice(4) : safeGetToken();
         let authState = token ? 'checking' : 'idle';
 
         function authHeaders() { return { 'X-Auth-Token': token }; }
@@ -171,7 +182,7 @@ MOBILE_HTML_TEMPLATE = """<!DOCTYPE html>
             stopPolling();
             if (clearToken) {
                 token = '';
-                try { localStorage.removeItem('rm_token'); } catch (e) {}
+                safeRemoveToken();
                 if (location.hash.startsWith('#tk=')) {
                     try { history.replaceState(null, '', location.pathname); } catch (e) {}
                 }
@@ -196,6 +207,7 @@ MOBILE_HTML_TEMPLATE = """<!DOCTYPE html>
             if (data.total_matches !== undefined) document.getElementById('total-matches').textContent = data.total_matches;
 
             const btn = document.getElementById('toggle-btn');
+            lastRunningState = !!data.is_running;
             if (data.is_running) {
                 btn.innerHTML = icon('stop', 16) + ' 停止';
                 btn.className = 'btn btn-stop';
@@ -231,7 +243,7 @@ MOBILE_HTML_TEMPLATE = """<!DOCTYPE html>
                 })
                 .then(data => {
                     if (!data) return;
-                    localStorage.setItem('rm_token', token);
+                    safeSetToken(token);
                     document.getElementById('token-card').style.display = 'none';
                     authState = 'valid';
                     renderStatus(data);
@@ -301,7 +313,16 @@ MOBILE_HTML_TEMPLATE = """<!DOCTYPE html>
         function toggleEngine() {
             const btn = document.getElementById('toggle-btn');
             btn.disabled = true;
-            fetchWithTimeout('/toggle', { method: 'POST', headers: authHeaders() }, 3000)
+            const action = lastRunningState ? 'stop' : 'start';
+            fetchWithTimeout(
+                '/toggle',
+                {
+                    method: 'POST',
+                    headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders()),
+                    body: JSON.stringify({ action: action })
+                },
+                3000
+            )
                 .then(r => {
                     if (r.status === 401) { enterTokenScreen('令牌无效或已过期', true); return; }
                     if (!r.ok) throw new Error('http ' + r.status);

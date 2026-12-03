@@ -499,13 +499,13 @@ class StopConditionsPage(QWidget):
         解析停止原因并拆分为条件主体与结果文案。
         返回: (line2_text, icon2_key, icon2_color, line3_text, icon3_key, icon3_color)
         """
-        m1 = re.search(r"「(.*?)」已执行\s*(\d+)\s*次", reason)
+        m1 = re.match(r"^「(.*)」已执行\s*(\d+)\s*次(?:，自动停止)?$", reason)
         if m1:
             task_name, count = m1.group(1), m1.group(2)
             display_name = task_name if len(task_name) <= 5 else task_name[:4] + "…"
             return f"任务：「{display_name}」", "info", CLR_STATUS_WARN, f"累计已执行 {count} 次", "check", CLR_BTN_SUCCESS
 
-        m2 = re.search(r"(?:已运行|最大运行时间)\s*(\d+)\s*分钟", reason)
+        m2 = re.match(r"^(?:已运行|最大运行时间)\s*(\d+(?:\.\d+)?)\s*分钟(?:，自动停止)?$", reason)
         if m2:
             minutes = m2.group(1)
             return "挂机时长达标", "info", CLR_STATUS_WARN, f"已达到 {minutes} 分钟", "timer", CLR_STATUS_WARN
