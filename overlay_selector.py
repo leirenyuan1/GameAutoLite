@@ -53,12 +53,16 @@ class _OverlayWidget(QWidget):
         self._multi_mode = False
         self._regions: list[tuple[int, int, int, int]] = []  # 逻辑坐标
 
-        # ---- 全屏静态底图与高 DPI 适配 ----
+        # ---- 全屏静态底图与高 DPI 适配（先初始化窗口几何再读取屏幕 DPR） ----
         self._frozen_bgr: np.ndarray | None = None
         self._bg_pixmap: QPixmap | None = None
+        self._init_ui()
         self._init_frozen_background()
 
-        self._init_ui()
+    def _screen_dpr(self) -> float:
+        screen = self.screen() or QApplication.primaryScreen()
+        dpr = screen.devicePixelRatio() if screen is not None else self.devicePixelRatioF()
+        return float(dpr) if dpr and dpr > 0 else 1.0
 
     def _init_frozen_background(self) -> None:
         """抓取全屏底图并初始化高分屏 QPixmap (FEAT-01)."""
@@ -70,24 +74,25 @@ class _OverlayWidget(QWidget):
             qimg = QImage(rgb.data, w, h, ch * w, QImage.Format.Format_RGB888).copy()
             self._bg_pixmap = QPixmap.fromImage(qimg)
             # 设置 DPI 缩放比，确保在逻辑窗口坐标系下 drawPixmap 1:1 铺满
-            ratio = self.devicePixelRatioF()
+            ratio = self._screen_dpr()
             self._bg_pixmap.setDevicePixelRatio(ratio)
+            self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, False)
         except Exception as e:
             logger.warning(f"框选器抓取全屏底图失败，回退普通蒙版: {e}")
             self._frozen_bgr = None
             self._bg_pixmap = None
+            self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
 
     def _init_ui(self) -> None:
         """初始化全屏无边框置顶窗口."""
-        screen_geom = QApplication.primaryScreen().geometry()
+        screen = QApplication.primaryScreen()
+        screen_geom = screen.geometry()
         self.setGeometry(screen_geom)
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
             | Qt.WindowType.WindowStaysOnTopHint
             | Qt.WindowType.Tool
         )
-        if self._bg_pixmap is None:
-            self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         # 防止主窗口处于 hide() 不可见状态时，关闭选区遮罩误触发 QApplication 自动退出
         self.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, False)
         self.setCursor(Qt.CursorShape.CrossCursor)
@@ -136,7 +141,7 @@ class _OverlayWidget(QWidget):
             self._close_and_exit()
         elif self._multi_mode and key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             if self._regions:
-                ratio = self.devicePixelRatioF()
+                ratio = self._screen_dpr()
                 self._result = [
                     (int(x * ratio), int(y * ratio), int(w * ratio), int(h * ratio))
                     for x, y, w, h in self._regions
@@ -159,7 +164,7 @@ class _OverlayWidget(QWidget):
 
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
-        ratio = self.devicePixelRatioF()
+        ratio = self._screen_dpr()
 
         # 1. 底图与半透明蒙版
         if self._bg_pixmap is not None:
@@ -255,7 +260,7 @@ class _OverlayWidget(QWidget):
         mag_x = max(0, min(mag_x, win_w - mag_w))
         mag_y = max(0, min(mag_y, win_h - mag_h))
 
-        ratio = self.devicePixelRatioF()
+        ratio = self._screen_dpr()
         px = int(cx * ratio)
         py = int(cy * ratio)
         img_h, img_w = self._frozen_bgr.shape[:2]
@@ -328,7 +333,7 @@ class _OverlayWidget(QWidget):
             self._result = None
             self._cropped_bgr = None
         else:
-            ratio = self.devicePixelRatioF()
+            ratio = self._screen_dpr()
             rx = int(x * ratio)
             ry = int(y * ratio)
             rw = int(w * ratio)

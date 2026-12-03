@@ -39,7 +39,10 @@ class MatchHighlightOverlay(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         self.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, False)
 
-        ratio = self.devicePixelRatioF()
+        primary_screen = QApplication.primaryScreen()
+        screen = primary_screen.geometry()
+        dpr = primary_screen.devicePixelRatio() if primary_screen is not None else self.devicePixelRatioF()
+        ratio = float(dpr) if dpr and dpr > 0 else 1.0
         lx, ly = int(self._rx / ratio), int(self._ry / ratio)
         lw, lh = max(1, int(self._rw / ratio)), max(1, int(self._rh / ratio))
         self._lx, self._ly, self._lw, self._lh = lx, ly, lw, lh
@@ -49,7 +52,6 @@ class MatchHighlightOverlay(QWidget):
         win_w = max(lw + pad_x * 2, 160)
         win_h = lh + pad_top + 4
 
-        screen = QApplication.primaryScreen().geometry()
         tag_below = (ly < pad_top)
         self._tag_below = tag_below
         win_y = ly if tag_below else (ly - pad_top)

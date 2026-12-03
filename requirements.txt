@@ -1,8 +1,8 @@
-PyQt6
-opencv-python
-mss
-pywin32
-keyboard
-numpy
-pyautogui
-qrcode[pil]
+PyQt6>=6.5,<7
+opencv-python>=4.8,<5
+mss>=9.0,<11
+pywin32>=306,<400
+keyboard>=0.13.5,<1
+numpy>=1.24,<3
+pyautogui>=0.9.54,<1
+qrcode[pil]>=7.4,<9

@@ -649,34 +649,53 @@ class MainWindow(QMainWindow):
         # 自动显示预览悬浮窗
         self._auto_preview_floating()
 
+    def _ensure_floating_widget(self) -> FloatingWidget:
+        """延迟初始化悬浮窗并安全恢复已保存的合法坐标 (FIX-P3-01)."""
+        if not self._floating_widget:
+            self._floating_widget = FloatingWidget(self)
+            pos_data = self._global_settings.get("floating_widget_pos")
+            if (
+                isinstance(pos_data, (list, tuple))
+                and len(pos_data) == 2
+                and all(
+                    isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+                    for v in pos_data
+                )
+            ):
+                self._floating_widget._last_pos = QPoint(int(pos_data[0]), int(pos_data[1]))
+        return self._floating_widget
+
     def _auto_preview_floating(self) -> None:
         """滑块拖动时自动显示预览，停止拖动后 2 秒自动隐藏"""
         # 复用 __init__ 中创建的定时器，避免内存泄漏
         self._preview_timer.stop()
 
-        if not self._floating_widget:
-            self._floating_widget = FloatingWidget(self)
+        fw = self._ensure_floating_widget()
 
         # 应用当前透明度和交互状态
         opacity = self.slider_opacity.value() / 100.0
-        self._floating_widget.setWindowOpacity(opacity)
-        self._floating_widget.set_interactive(not self.chk_floating_disabled.isChecked())
+        fw.setWindowOpacity(opacity)
+        fw.set_interactive(not self.chk_floating_disabled.isChecked())
 
         # 同步状态
-        self._floating_widget.sync_from_sidebar(self.sidebar)
+        fw.sync_from_sidebar(self.sidebar)
 
-        # 显示在屏幕中央（仅首次）
-        if not self._floating_widget.isVisible():
-            self._floating_widget.adjustSize()  # 先计算尺寸再定位
+        # 显示在记忆位置或屏幕中央（仅首次，不覆盖 _last_pos）
+        if not fw.isVisible():
+            fw.adjustSize()  # 先计算尺寸再定位
             screen = QApplication.screenAt(self.geometry().center())
             if not screen:
                 screen = QApplication.primaryScreen()
             geo = screen.availableGeometry()
-            self._floating_widget.move(
-                geo.center().x() - self._floating_widget.width() // 2,
-                geo.center().y() - self._floating_widget.height() // 2
-            )
-            self._floating_widget.show()
+            last_pos = fw._last_pos
+            if last_pos is not None and geo.contains(QRect(last_pos, fw.size())):
+                fw.move(last_pos)
+            else:
+                fw.move(
+                    geo.center().x() - fw.width() // 2,
+                    geo.center().y() - fw.height() // 2,
+                )
+            fw.show()
 
         # 2 秒后自动隐藏（始终显示模式下不需要定时器）
         if not self.chk_always_floating.isChecked():
@@ -697,34 +716,22 @@ class MainWindow(QMainWindow):
 
     def _sync_and_show_floating(self):
         """同步当前状态到悬浮窗并显示"""
-        if not self._floating_widget:
-            self._floating_widget = FloatingWidget(self)
-            # 从配置恢复位置记忆（校验合法二维有限坐标）
-            pos_data = self._global_settings.get("floating_widget_pos")
-            if (
-                isinstance(pos_data, (list, tuple))
-                and len(pos_data) == 2
-                and all(
-                    isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
-                    for v in pos_data
-                )
-            ):
-                self._floating_widget._last_pos = QPoint(int(pos_data[0]), int(pos_data[1]))
+        fw = self._ensure_floating_widget()
 
         # 应用透明度设置（从 UI 控件读取当前值，而不是 _global_settings）
         opacity = self.slider_opacity.value() / 100.0
-        self._floating_widget.setWindowOpacity(opacity)
+        fw.setWindowOpacity(opacity)
 
         # 应用交互状态（从 UI 控件读取当前值，状态没变时跳过避免重复调用 Windows API）
         disabled = self.chk_floating_disabled.isChecked()
-        if self._floating_widget._interactive != (not disabled):
-            self._floating_widget.set_interactive(not disabled)
+        if fw._interactive != (not disabled):
+            fw.set_interactive(not disabled)
 
         # 同步状态
-        self._floating_widget.sync_from_sidebar(self.sidebar)
+        fw.sync_from_sidebar(self.sidebar)
 
         # 已可见时只刷新状态，不重新淡入（避免闪烁）
-        if self._floating_widget.isVisible():
+        if fw.isVisible():
             return
 
         # 获取主窗口所在的屏幕（多显示器支持）
@@ -734,7 +741,7 @@ class MainWindow(QMainWindow):
         geo = screen.availableGeometry()
 
         # 淡入显示（传入目标透明度，避免动画重置为1.0）
-        self._floating_widget.fade_show(geo, target_opacity=opacity)
+        fw.fade_show(geo, target_opacity=opacity)
 
     # ---- 侧边栏导航 ----
 
@@ -1620,10 +1627,21 @@ class MainWindow(QMainWindow):
             self._remote_server = None
             self._remote_thread = None
         # ===== 新增结束 =====
-        # 保存悬浮窗位置并清理
+        # 显式收起气泡与看板非模态弹窗，防止残留在桌面上
+        QToolTip.hideText()
+        dashboard = getattr(self, "_dashboard_page", None)
+        if dashboard is not None:
+            for attr in ("_scatter_dialog", "_stats_dialog"):
+                dlg = getattr(dashboard, attr, None)
+                if dlg is not None:
+                    try:
+                        dlg.close()
+                    except Exception:
+                        pass
+        # 保存悬浮窗位置并清理（仅在存在用户确认过的位置记录时写入）
         if self._floating_widget:
-            if self._floating_widget.isVisible() or self._floating_widget._last_pos:
-                pos = self._floating_widget._last_pos or self._floating_widget.pos()
+            if self._floating_widget._last_pos is not None:
+                pos = self._floating_widget._last_pos
                 self._global_settings["floating_widget_pos"] = [pos.x(), pos.y()]
             self._floating_widget.close()
             self._floating_widget = None

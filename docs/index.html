@@ -200,7 +200,7 @@ button.danger:hover:not(:disabled){color:white;filter:brightness(1.06);backgroun
     <div class="sidebar-bottom"><div id="status-panel" class="status-panel" role="status" aria-label="三行引擎状态"><div class="status-row"><span data-icon="zap"></span><span class="status-text">就绪</span></div><div class="status-row"><span data-icon="mouse"></span><span class="status-text">—</span></div><div class="status-row"><span data-icon="timer"></span><span class="status-text">—</span></div></div><button id="engine-toggle" class="success"><span data-icon="play"></span>开始 (F8)</button></div>
    </aside>
    <div class="content" id="page-scroll">
-    <section id="page-tasks" class="page" role="tabpanel" aria-labelledby="nav-tasks"><div class="page-heading"><h2>任务列表 <small id="task-count"></small></h2><button class="primary" id="add-task"><span data-icon="circle-plus"></span>添加任务</button></div><div class="hint" style="margin-bottom:13px">绑定右侧靶场目标作为识别图，在画布内设定点击区域；所有操作仅发生在网页内。</div><div id="task-list"></div></section>
+    <section id="page-tasks" class="page" role="tabpanel" aria-labelledby="nav-tasks"><div class="page-heading"><h2>任务列表 <small id="task-count"></small></h2><button class="primary" id="add-task"><span data-icon="circle-plus"></span>添加任务</button></div><div class="hint" style="margin-bottom:13px">绑定右侧靶场目标作为识别图，在画布内设定点击区域；所有操作仅发生在网页内。演示版会轮流触发各达标任务以便展示，桌面端按列表自上而下按优先级扫描。</div><div id="task-list"></div></section>
     <section id="page-stop" class="page" role="tabpanel" aria-labelledby="nav-stop" hidden><div class="page-heading"><h2>停止条件</h2><span class="badge">两项可运行模拟</span></div><div class="card"><div class="card-title"><span data-icon="octagon"></span><label><input type="checkbox" id="stop-enabled" data-stop="enabled">启用停止条件</label></div><div class="card-body"><p class="muted">启用或不启用停止条件，仍然可以手动停止。</p><div class="stop-condition"><label><input type="checkbox" id="stop-count-enabled" data-stop="countEnabled">条件一 · 任务执行次数</label><div class="row"><span>识别到</span><select id="stop-task" data-stop="taskId" aria-label="停止条件目标任务"></select><span>执行</span><input type="number" id="stop-count" data-stop="count" min="1" max="999999" value="5" aria-label="停止执行次数"><span>次后停止</span></div><small>按本轮完整任务触发计数，单次连击完成后计为一次。</small></div><div class="stop-condition"><label><input type="checkbox" id="stop-time-enabled" data-stop="timeEnabled">条件二 · 运行时间限制</label><div class="row"><span>执行</span><input type="number" id="stop-minutes" data-stop="minutes" min="0.01" max="9999" step="0.01" value="10" aria-label="运行分钟数"><span>分钟后停止</span></div><small>覆盖随机延迟、移动、按下停留、连击间隔及冷却阶段。0.01 分钟为 0.6 秒。</small></div><div class="stop-condition unsupported"><label><input type="checkbox" disabled>条件三 · 识别到指定图片后停止</label><small>本演示暂不模拟</small></div><div class="stop-condition unsupported"><label><input type="checkbox" disabled>条件四 · 连续未匹配到目标后停止</label><small>本演示暂不模拟</small></div></div></div></section>
     <section id="page-settings" class="page" role="tabpanel" aria-labelledby="nav-settings" hidden><div class="page-heading"><h2>全局设置</h2><span class="badge">仅作用于演示</span></div><div class="stack">
      <div class="card"><div class="card-title"><span data-icon="search"></span><h3>扫描设置</h3></div><div class="card-body"><div class="field"><span>图像扫描间隔</span><input type="number" id="scan-interval" data-setting="scanInterval" min="0" max="10000" value="200" aria-label="图像扫描间隔"><span class="muted">ms</span></div><small>未匹配时每轮扫描至少等待 16ms；设为 0 时仍按 16ms 定时等待，实际间隔受浏览器调度影响。</small></div></div>
@@ -216,7 +216,7 @@ button.danger:hover:not(:disabled){color:white;filter:brightness(1.06);backgroun
       <div class="card"><div class="card-title"><span data-icon="target"></span><h3>手机访问地址</h3></div><div class="card-body qr-layout"><div class="qr-box" id="qr-code">服务未启用</div><div class="stack"><div id="simulated-url" class="url-text">服务未启用</div><span class="inline-error" id="qr-error" role="alert"></span><small id="qr-caption">Byte 模式 · Version 2–4 · Reed–Solomon 纠错</small><span class="hint warning">模拟地址，仅演示编码与界面</span></div></div></div>
      </div></section>
     <section id="page-dashboard" class="page" role="tabpanel" aria-labelledby="nav-dashboard" hidden>
-     <div class="page-heading"><h2>数据看板</h2><div class="dashboard-toolbar"><button data-mode="session" class="active">本次运行</button><button data-mode="history">历史累计</button></div></div>
+     <div class="page-heading"><h2>数据看板</h2><div class="dashboard-toolbar"><button data-mode="session" class="active">本次运行</button><button data-mode="history">历史累计</button><button id="clear-stats"><span data-icon="refresh-cw"></span>清空统计</button></div></div>
      <div class="stack"><div class="kpi-grid"><div class="kpi"><span class="muted">运行时长</span><strong id="kpi-duration">00:00:00</strong><small id="kpi-runs">尚未运行</small></div><div class="kpi"><span class="muted">匹配触发</span><strong id="kpi-matches">0 次</strong><small id="kpi-frequency">频率 0 次/分</small></div><div class="kpi"><span class="muted">累计点击</span><strong id="kpi-clicks">0 次</strong><small id="kpi-ratio">连击 0 击/次</small></div><div class="kpi"><span class="muted">平均扫描耗时</span><strong id="kpi-cost">0 ms</strong><small>浏览器模拟计算耗时</small></div></div>
       <div class="card" id="trend-card"><div class="card-title between"><h3>最近 15 分钟 · 触发趋势</h3><span class="badge">展示基线</span></div><canvas id="trend-canvas" class="chart-canvas" aria-label="最近十五分钟触发趋势"></canvas><div class="section-note">前 14 分钟为预置模拟基线，不计入 KPI；当前分钟仅累加实际任务触发。</div></div>
       <div class="card"><div class="card-title between"><h3>任务触发排行与占比</h3><button id="all-matches" hidden>查看全部</button></div><div class="card-body rank-list" id="rank-matches"></div></div>
@@ -308,7 +308,7 @@ const appState = {
   stats:{mode:'session',session:null,history:null,trendBaseline:{},trendBuckets:{},dialogSort:'matches',query:'',hover:null,storage:{mode:'persistent',memory:null,lastError:''}}
 };
 // Resource handles are not a second domain model. Each owner cancels only its own work.
-const lifecycle = {engine:{timers:new Set(),frames:new Set()},service:{timers:new Set()},phone:{timers:new Set()},ui:new Map(),backup:{generation:0},canvas:{frame:0,observer:null,dprQuery:null,dprListener:null},dashboard:{observer:null,dpr:0,bound:false}};
+const lifecycle = {engine:{timers:new Set(),frames:new Set()},service:{timers:new Set()},phone:{timers:new Set()},ui:new Map(),backup:{generation:0},canvas:{frame:0,observer:null,dprQuery:null,dprListener:null,lastDraw:0},dashboard:{observer:null,dpr:0,bound:false}};
 const clamp = (value,low,high) => Math.max(low,Math.min(high,value));
 function numeric(value,fallback,low,high) { const n=Number(value); return value==='' || typeof value==='boolean' || !Number.isFinite(n) ? fallback : clamp(n,low,high); }
 function uid() { return 'task-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,9); }
@@ -432,6 +432,7 @@ function renderSettings() {
 function applyLocks() {
   const locked=appState.engine.running || !!appState.ui.selection;
   $('add-task').disabled=locked;
+  if($('clear-stats')) $('clear-stats').disabled=locked;
   $$('.task-card').forEach((el,index) => {
     const task=taskById(el.dataset.taskId);
     $$('input,select,button',el).forEach(c => {
@@ -679,8 +680,11 @@ function drawRegion(rect,color,label,dashed=false) {
 function canvasLoop(now) {
   checkChartDPR();
   // Some browser emulation / display moves change DPR without resize or media-query events.
-  if(lifecycle.canvas.dpr!==(window.devicePixelRatio||1)){resizeCanvas();observeDPR();}
-  else drawGame(now);
+  if(lifecycle.canvas.dpr!==(window.devicePixelRatio||1)){lifecycle.canvas.dpr=window.devicePixelRatio||1;resizeCanvas();observeDPR();}
+  else if(!document.hidden && appState.ui.showGame){
+    const active=appState.engine.running || !!appState.ui.selection || appState.game.ripples.length>0 || Object.keys(appState.game.highlights).length>0;
+    if(active || !lifecycle.canvas.lastDraw || now-lifecycle.canvas.lastDraw>=80){lifecycle.canvas.lastDraw=now;drawGame(now);}
+  }
   lifecycle.canvas.frame=requestAnimationFrame(canvasLoop);
 }
 function initializeCanvas() {
@@ -1114,6 +1118,16 @@ function renderStatsDialog() {
   $('stats-rows').innerHTML=visible.map(row=>'<tr data-task-id="'+escapeHTML(row.taskId)+'"><td>'+row.rank+'</td><td title="'+escapeHTML(row.name)+'">'+escapeHTML(row.name)+'</td><td>'+row.matches.toLocaleString()+'</td><td>'+percentage(row.matches,totals.matches)+'</td><td>'+row.score.toFixed(1)+'%</td><td>'+row.clicks.toLocaleString()+'</td><td>'+percentage(row.clicks,totals.clicks)+'</td><td>'+row.ratio.toFixed(2)+'</td></tr>').join('');
 }
 function openStatsDialog(sort='matches') {appState.stats.dialogSort=sort;appState.stats.query='';$('stats-search').value='';$('stats-sort').value=sort;renderStatsDialog();$('stats-dialog').showModal();}
+function clearStats() {
+  if(appState.engine.running || appState.ui.selection)return;
+  if(!window.confirm('确定要清空全部演示统计数据吗？此操作不可撤销（保留趋势展示基线）。'))return;
+  const s=appState.stats,e=appState.engine;
+  s.session=emptyStatsScope();s.history=emptyStatsScope();s.trendBuckets={};s.hover=null;
+  e.runTriggers=0;e.runClicks=0;e.elapsedMs=0;e.taskCounts={};
+  appState.game.trace=[];appState.game.ripples=[];
+  if($('stats-dialog').open)$('stats-dialog').close();if($('scatter-dialog').open)$('scatter-dialog').close();
+  persistStats();renderRuntime();renderDashboard();if(phoneAuthorized())refreshPhone();showToast('演示统计已清空');
+}
 function renderDashboard() {
   const s=appState.stats;if(!s.history || !s.session)return;
   const scope=activeStatsScope(),totals=statsTotals(scope),running=appState.engine.running && s.session.id===appState.engine.sessionId;
@@ -1270,6 +1284,7 @@ function bindEvents() {
   $('phone-screen-btn').addEventListener('click',capturePhoneScreen);
   $$('[data-frequency]').forEach(button => button.addEventListener('click',() => setPhoneFrequency(button.dataset.frequency)));
   $$('[data-mode]').forEach(button=>button.addEventListener('click',()=>{appState.stats.mode=button.dataset.mode;renderDashboard();}));
+  $('clear-stats').addEventListener('click',clearStats);
   $('all-matches').addEventListener('click',()=>openStatsDialog('matches'));$('all-clicks').addEventListener('click',()=>openStatsDialog('clicks'));
   $('stats-search').addEventListener('input',event=>{appState.stats.query=event.target.value;renderStatsDialog();});$('stats-sort').addEventListener('change',event=>{appState.stats.dialogSort=event.target.value;renderStatsDialog();});
   $$('[data-close]').forEach(button=>button.addEventListener('click',()=>$(button.dataset.close).close()));

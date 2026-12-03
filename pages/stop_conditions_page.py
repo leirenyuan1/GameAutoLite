@@ -448,6 +448,12 @@ class StopConditionsPage(QWidget):
                 logger.warning(f"停止条件引用的任务「{current}」已不存在，已自动取消条件一勾选")
         else:
             self.combo_stop_task.setPlaceholderText("暂无任务")
+            if self.chk_stop_cond1.isChecked():
+                self.chk_stop_cond1.blockSignals(True)
+                self.chk_stop_cond1.setChecked(False)
+                self.chk_stop_cond1.blockSignals(False)
+                self.on_stop_cond1_toggled(False)
+                logger.warning("当前无可用任务，已自动取消条件一勾选")
 
 
     def collect_stop_conditions(self) -> dict:

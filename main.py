@@ -67,8 +67,8 @@ def main():
         )
         sys.exit(0)
 
-    # 强制 Qt 使用 1:1 缩放因子，确保 overlay_selector / mss / win32api
-    # 三者使用同一物理像素坐标系，消除 125%/150%/200% 缩放下的坐标漂移。
+    # 固定额外缩放倍率为 1，防止与系统 DPI 叠乘；高分屏坐标由各组件的 devicePixelRatioF()
+    # 与 mss / win32api 物理像素坐标系按需换算对齐。
     os.environ["QT_SCALE_FACTOR"] = "1"
 
     app = QApplication(sys.argv)

@@ -371,6 +371,20 @@ groups.integration=async()=>{
     await page.keyboard.press('Escape');assert.equal(await page.evaluate(()=>!!appState.ui.selection),false);
     return {ok:true};
   });
+  await test('integration clear stats resets both scopes keeps baseline and persists',async page=>{
+    await configureRun(page);await connect(page);await page.locator('#engine-toggle').click();
+    await page.locator('#nav-dashboard').click();assert.equal(await page.locator('#clear-stats').isDisabled(),true);
+    await page.waitForFunction(()=>appState.engine.phase==='stopped-count');
+    assert.equal(await page.locator('#clear-stats').isDisabled(),false);
+    const baseline=await page.evaluate(()=>({...appState.stats.trendBaseline}));
+    await page.locator('#clear-stats').click();
+    const after=await page.evaluate(()=>({session:statsTotals(appState.stats.session),history:statsTotals(appState.stats.history),buckets:appState.stats.trendBuckets,baseline:appState.stats.trendBaseline,phoneTriggers:$('phone-triggers').textContent}));
+    assert.deepEqual(after.session,{matches:0,clicks:0,totalScore:0});assert.deepEqual(after.history,{matches:0,clicks:0,totalScore:0});
+    assert.deepEqual(after.buckets,{});assert.deepEqual(after.baseline,baseline);assert.equal(after.phoneTriggers,'0');
+    await page.reload();const reloaded=await page.evaluate(()=>({session:statsTotals(appState.stats.session),history:statsTotals(appState.stats.history)}));
+    assert.deepEqual(reloaded.session,{matches:0,clicks:0,totalScore:0});assert.deepEqual(reloaded.history,{matches:0,clicks:0,totalScore:0});
+    return after;
+  });
 };
 groups.auth=async()=>{
   for(const frequency of [1000,2000,5000])for(const valid of [true,false])await test(`P4-01 checking frequency ${frequency} ${valid?'success':'failure'}`,async page=>{
@@ -414,12 +428,25 @@ groups.auth=async()=>{
     await page.waitForFunction(()=>phoneAuthorized());const after=await state(page);settledPhone(after,'connected',1);return after;
   });
 };
+function findBrowserExecutable() {
+  const explicit=option('--browser') || process.env.PLAYWRIGHT_BROWSER_PATH;
+  if(explicit) return explicit;
+  const candidates=[
+    'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
+    'C:/Program Files/Microsoft/Edge/Application/msedge.exe',
+    process.env.LOCALAPPDATA?path.join(process.env.LOCALAPPDATA,'Microsoft/Edge/Application/msedge.exe'):'',
+    'C:/Program Files/Google/Chrome/Application/chrome.exe',
+    'C:/Program Files (x86)/Google/Chrome/Application/chrome.exe'
+  ].filter(Boolean);
+  for(const candidate of candidates)if(fs.existsSync(candidate))return candidate;
+  return undefined;
+}
 (async()=>{
   try{
     const html=fs.readFileSync(product,'utf8');
     let scripts=0;for(const match of html.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/g)){new vm.Script(match[1],{filename:product});scripts++;}assert.equal(scripts,1,'必须实际校验一个内联脚本');
     report.syntax='passed';
-    browser=await chromium.launch({executablePath:option('--browser') || 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',headless:true,args:['--no-first-run','--no-default-browser-check','--disable-background-networking']});
+    browser=await chromium.launch({executablePath:findBrowserExecutable(),headless:true,args:['--no-first-run','--no-default-browser-check','--disable-background-networking']});
     report.browser=browser.version();
     const selected=group==='all'?Object.keys(groups):[group];
     for(const name of selected){assert.ok(groups[name],`未知回归组：${name}`);await groups[name]();}

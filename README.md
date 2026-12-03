@@ -151,6 +151,10 @@ GameAutoLite/
 └── tests/                          # 主动运行的开发回归；不会打入桌面发布包
     ├── test_dashboard_limits.py
     ├── test_refactor_regressions.py
+    ├── test_config_and_scheme.py
+    ├── test_engine_and_mouse.py
+    ├── test_remote_server.py
+    ├── test_ui_edge_cases.py
     └── phase4_regressions.cjs
 ~~~~
 
@@ -167,13 +171,13 @@ python main.py
 
 首次启动会根据程序流程请求 UAC 提权，以支持需要管理员权限的功能；也可以用 `python main.py --admin` 运行已提权实例。入口创建单实例互斥体，避免重复启动时配置与热键互相干扰；该互斥体在 UAC 提权之后创建。
 
-Python 离屏回归测试（当前两组测试共 17 项；数量以实际发现为准，仅在主动运行时执行）：
+Python 离屏回归测试（当前 6 组测试共 37 项；数量以实际发现为准，仅在主动运行时执行）：
 
 ~~~~powershell
 python -B -m unittest discover -s tests -v
 ~~~~
 
-测试使用 `QT_QPA_PLATFORM=offscreen`、临时目录与热键桩。无头浏览器回归命令（当前套件包含 57 项浏览器隔离回归；以实际运行结果为准）：
+测试使用 `QT_QPA_PLATFORM=offscreen`、临时目录与热键桩。无头浏览器回归命令（当前套件包含 58 项浏览器隔离回归；以实际运行结果为准）：
 
 ~~~~powershell
 node tests/phase4_regressions.cjs all --playwright <playwright模块路径> --out <临时输出目录>
@@ -230,7 +234,8 @@ try {
 - 1ms 时间轴对齐与 `_micro_move` 连击微距步进；损坏模板单轮运行负缓存；选区热键互斥与 DWM 帧同步。
 - 远程模板、方案流程、看板图表和命中高亮模块拆分。
 - 看板采用 Top 5 +「其他 (共N项)」排行，并以「查看全部 (N)」弹窗查看完整统计；历史数据不裁剪。
-- 统一原生浅底深字 `QToolTip`；增加单文件浏览器体验版 `docs/index.html`，其预置内容为模拟数据。
+- 统一原生浅底深字 `QToolTip`；增加单文件浏览器体验版 `docs/index.html`（其预置内容为模拟数据），支持「清空数据」并内置空闲降频节流。
+- 工程与缺陷加固：图片内容哈希去重归档、缺图路径保护与无效历史净洗、坏配置自动 `.bak` 备份提示、两阶段事务方案导入、引擎结构化状态与 `run_id` 代次隔离、单调时钟限流及中途停止部分点击入账、远程显式 `action` 与无痕模式兼容。
 
 ### v4.1
 - **框选器重构与 Win32 DWM 帧同步**：
