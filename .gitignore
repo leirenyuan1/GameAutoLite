@@ -10,6 +10,7 @@ build/
 # 运行时生成
 config.json
 screenshots/
+tests/phase4-results/
 
 # 打包产物
 软件本体/
