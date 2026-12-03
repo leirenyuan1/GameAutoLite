@@ -7,7 +7,10 @@ import hashlib
 import json
 import logging
 import os
+import re
+import shutil
 import sys
+import time
 
 logger = logging.getLogger(__name__)
 
@@ -20,31 +23,116 @@ CONFIG_FILE = os.path.join(_app_dir, "config.json")
 SCREENSHOTS_DIR = os.path.join(_app_dir, "screenshots")
 
 
-def save_config(settings: dict, tasks: list[dict]) -> None:
-    """将全局设置和任务列表写入 config.json（原子写入，防崩溃写坏文件）。"""
-    data = {"settings": settings, "tasks": tasks}
+def _build_hashed_filename(
+    raw_filename: str,
+    img_bytes: bytes,
+    default_stem: str = "task_img",
+) -> str:
+    """生成带单一内容哈希后缀的文件名，剥离末尾重复 hash8 并限制长度以防路径溢出."""
+    clean_name = os.path.basename(raw_filename) if isinstance(raw_filename, str) and raw_filename.strip() else ""
+    stem, ext = os.path.splitext(clean_name) if clean_name else (default_stem, ".png")
+    if not ext:
+        ext = ".png"
+    hash8 = hashlib.sha256(img_bytes).hexdigest()[:8]
+    clean_stem = re.sub(rf"(?:_{re.escape(hash8)})+$", "", stem, flags=re.IGNORECASE).strip("._ ")
+    if not clean_stem:
+        clean_stem = default_stem
+    clean_stem = clean_stem[:80]
+    return f"{clean_stem}_{hash8}{ext}"
+
+
+def archive_local_image(
+    src_path: str,
+    default_stem: str = "upload_img",
+    target_dir: str | None = None,
+) -> str:
+    """将用户上传的本地图片按内容哈希归档至 screenshots/，异常时回退原路径."""
+    if not isinstance(src_path, str) or not src_path.strip() or not os.path.exists(src_path):
+        return src_path
+    dest_dir = target_dir or SCREENSHOTS_DIR
     try:
-        tmp_path = CONFIG_FILE + ".tmp"
+        with open(src_path, "rb") as img_f:
+            img_bytes = img_f.read()
+        target_filename = _build_hashed_filename(
+            os.path.basename(src_path), img_bytes, default_stem=default_stem
+        )
+        dest_path = os.path.join(dest_dir, target_filename)
+        if os.path.abspath(src_path) == os.path.abspath(dest_path):
+            return dest_path
+        if not os.path.exists(dest_path):
+            os.makedirs(dest_dir, exist_ok=True)
+            with open(dest_path, "wb") as out_f:
+                out_f.write(img_bytes)
+        return dest_path
+    except Exception as e:
+        logger.warning(f"归档本地图片失败，回退使用原路径 ({src_path}): {e}")
+        return src_path
+
+
+def save_config(settings: dict, tasks: list[dict]) -> bool:
+    """将全局设置和任务列表写入 config.json（原子写入，防崩溃写坏文件），返回是否成功."""
+    data = {"settings": settings, "tasks": tasks}
+    tmp_path = CONFIG_FILE + ".tmp"
+    try:
+        os.makedirs(os.path.dirname(os.path.abspath(CONFIG_FILE)) or ".", exist_ok=True)
         with open(tmp_path, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
         os.replace(tmp_path, CONFIG_FILE)  # Windows 同卷下原子替换
+        return True
     except Exception as e:
         logger.error(f"保存配置失败: {e}")
+        try:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+        except Exception:
+            pass
+        return False
+
+
+def _backup_corrupt_config() -> str | None:
+    """将损坏的配置文件复制备份为 .corrupt.<timestamp>.bak，返回备份路径或 None."""
+    try:
+        ts = f"{time.strftime('%Y%m%d_%H%M%S')}_{int(time.time() * 1000) % 1000:03d}"
+        bak_path = f"{CONFIG_FILE}.corrupt.{ts}.bak"
+        idx = 1
+        while os.path.exists(bak_path):
+            bak_path = f"{CONFIG_FILE}.corrupt.{ts}_{idx}.bak"
+            idx += 1
+        shutil.copy2(CONFIG_FILE, bak_path)
+        return bak_path
+    except Exception as e:
+        logger.error(f"备份损坏配置文件失败: {e}")
+        return None
+
+
+def load_config_result() -> tuple[dict | None, str | None]:
+    """
+    从 config.json 读取配置，返回 (data_dict, warning_msg)。
+    文件不存在返回 (None, None)；解析失败或根节点非字典时备份损坏文件并返回 (None, 告警文案)。
+    """
+    if not os.path.exists(CONFIG_FILE):
+        return None, None
+    try:
+        with open(CONFIG_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if not isinstance(data, dict):
+            raise ValueError("配置文件根节点不是字典对象")
+        return data, None
+    except Exception as e:
+        logger.error(f"加载配置失败: {e}")
+        bak_path = _backup_corrupt_config()
+        if bak_path:
+            return None, f"配置文件已损坏（{e}），原文件已自动备份至：\n{bak_path}"
+        return None, f"配置文件已损坏（{e}），且自动备份失败，已回退默认配置。"
 
 
 def load_config() -> dict | None:
     """
     从 config.json 读取配置，返回原始 dict。
-    文件不存在返回 None，解析失败也返回 None（调用方负责处理默认值）。
+    文件不存在或解析失败返回 None（调用方负责处理默认值）。
     """
-    if not os.path.exists(CONFIG_FILE):
-        return None
-    try:
-        with open(CONFIG_FILE, "r", encoding="utf-8") as f:
-            return json.load(f)
-    except Exception as e:
-        logger.error(f"加载配置失败: {e}")
-        return None
+    data, _ = load_config_result()
+    return data
 
 
 def export_scheme(
@@ -94,10 +182,21 @@ def export_scheme(
 
 
 def write_scheme_file(path: str, export_obj: dict) -> None:
-    """将 export_obj 写入磁盘。自动创建目标目录（如不存在）。"""
-    os.makedirs(os.path.dirname(os.path.abspath(path)) or ".", exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(export_obj, f, ensure_ascii=False, indent=2)
+    """将 export_obj 原子写入磁盘。自动创建目标目录（如不存在）."""
+    abs_path = os.path.abspath(path)
+    os.makedirs(os.path.dirname(abs_path) or ".", exist_ok=True)
+    tmp_path = abs_path + ".tmp"
+    try:
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(export_obj, f, ensure_ascii=False, indent=2)
+        os.replace(tmp_path, abs_path)
+    except Exception:
+        try:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+        except Exception:
+            pass
+        raise
 
 
 def parse_scheme_file(path: str) -> tuple[list[dict], dict | None, str, str]:
@@ -149,12 +248,9 @@ def restore_task_image(item: dict) -> dict:
     if img_data:
         try:
             img_bytes = base64.b64decode(img_data)
-            clean_name = os.path.basename(img_filename) if img_filename else ""
-            stem, ext = os.path.splitext(clean_name) if clean_name else ("task_img", ".png")
-            if not ext:
-                ext = ".png"
-            hash8 = hashlib.sha256(img_bytes).hexdigest()[:8]
-            target_filename = f"{stem}_{hash8}{ext}"
+            target_filename = _build_hashed_filename(
+                img_filename, img_bytes, default_stem="task_img"
+            )
             restored_path = os.path.join(SCREENSHOTS_DIR, target_filename)
             if not os.path.exists(restored_path):
                 os.makedirs(SCREENSHOTS_DIR, exist_ok=True)
@@ -197,12 +293,9 @@ def restore_stop_image(
     if stop_image_data:
         try:
             img_bytes = base64.b64decode(stop_image_data)
-            clean_name = os.path.basename(stop_image_filename) if stop_image_filename else ""
-            stem, ext = os.path.splitext(clean_name) if clean_name else ("stop_capture", ".png")
-            if not ext:
-                ext = ".png"
-            hash8 = hashlib.sha256(img_bytes).hexdigest()[:8]
-            target_filename = f"{stem}_{hash8}{ext}"
+            target_filename = _build_hashed_filename(
+                stop_image_filename, img_bytes, default_stem="stop_capture"
+            )
             restored_path = os.path.join(SCREENSHOTS_DIR, target_filename)
             if not os.path.exists(restored_path):
                 os.makedirs(SCREENSHOTS_DIR, exist_ok=True)

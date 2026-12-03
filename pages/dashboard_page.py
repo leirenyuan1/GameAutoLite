@@ -3,6 +3,7 @@ from __future__ import annotations
 import collections
 import copy
 import logging
+import math
 import os
 import subprocess
 import time
@@ -470,6 +471,28 @@ class DashboardPage(QScrollArea):
 
     def load_stats_history(self, raw: dict | None) -> None:
         """加载历史持久化数据，含健壮校验与异常标记."""
+        def _safe_nonneg_int(val, default: int = 0) -> int:
+            if isinstance(val, bool) or val is None:
+                return default
+            try:
+                num = float(val)
+                if not math.isfinite(num):
+                    return default
+                return max(0, int(num))
+            except (ValueError, TypeError, OverflowError):
+                return default
+
+        def _safe_nonneg_float(val, default: float = 0.0) -> float:
+            if isinstance(val, bool) or val is None:
+                return default
+            try:
+                num = float(val)
+                if not math.isfinite(num):
+                    return default
+                return max(0.0, num)
+            except (ValueError, TypeError, OverflowError):
+                return default
+
         try:
             if raw is None:
                 self._stats_load_failed = False
@@ -480,18 +503,20 @@ class DashboardPage(QScrollArea):
                 logger.warning("历史数据非合法字典，标记加载失败以保护原有持久化数据。")
                 self._refresh_logs_display()
                 return
-            self._history["total_run_seconds"] = float(raw.get("total_run_seconds", raw.get("total_run_time_sec", 0.0)))
-            self._history["total_scans"] = int(raw.get("total_scans", 0))
-            self._history["total_scan_cost_ms"] = float(raw.get("total_scan_cost_ms", 0.0))
-            self._history["total_matches"] = int(raw.get("total_matches", 0))
-            self._history["total_clicks"] = int(raw.get("total_clicks", 0))
+            self._history["total_run_seconds"] = _safe_nonneg_float(
+                raw.get("total_run_seconds", raw.get("total_run_time_sec", 0.0))
+            )
+            self._history["total_scans"] = _safe_nonneg_int(raw.get("total_scans", 0))
+            self._history["total_scan_cost_ms"] = _safe_nonneg_float(raw.get("total_scan_cost_ms", 0.0))
+            self._history["total_matches"] = _safe_nonneg_int(raw.get("total_matches", 0))
+            self._history["total_clicks"] = _safe_nonneg_int(raw.get("total_clicks", 0))
             ts = raw.get("task_stats")
             if isinstance(ts, dict):
                 self._history["task_stats"] = {
                     str(k): {
-                        "matches": int(v.get("matches", 0)),
-                        "clicks": int(v.get("clicks", 0)),
-                        "total_score": float(v.get("total_score", 0.0)),
+                        "matches": _safe_nonneg_int(v.get("matches", 0)),
+                        "clicks": _safe_nonneg_int(v.get("clicks", 0)),
+                        "total_score": _safe_nonneg_float(v.get("total_score", 0.0)),
                     } for k, v in ts.items() if isinstance(v, dict)
                 }
 

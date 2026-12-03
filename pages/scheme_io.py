@@ -1,6 +1,7 @@
 from __future__ import annotations
 from typing import TYPE_CHECKING
 
+import copy
 import os
 import time
 
@@ -69,11 +70,24 @@ def export_scheme_dialog(main_win: MainWindow) -> None:
     task_data = [card.to_dict() for card in main_win._task_cards]
     stop_conditions = main_win._collect_stop_conditions()
     export_obj = export_scheme(task_data, stop_conditions, main_win._stop_image_path)
+
+    missing_embed = 0
+    for src_task, exp_task in zip(task_data, export_obj.get("tasks", [])):
+        src_img = src_task.get("image_path")
+        if isinstance(src_img, str) and src_img.strip() and not exp_task.get("image_data"):
+            missing_embed += 1
+    if (isinstance(main_win._stop_image_path, str) and main_win._stop_image_path.strip()
+            and not export_obj.get("stop_image_data")):
+        missing_embed += 1
+
     try:
         write_scheme_file(path, export_obj)
         msg = styled_msgbox(main_win)
         msg.setWindowTitle("导出成功")
-        msg.setText(f"方案已保存到:\n{path}")
+        tip = f"方案已保存到:\n{path}"
+        if missing_embed > 0:
+            tip += f"\n\n注意：有 {missing_embed} 项图片文件缺失或无法读取，未内嵌到方案文件中。"
+        msg.setText(tip)
         exec_msgbox_centered(main_win, msg)
     except Exception as exc:
         msg = styled_msgbox(main_win)
@@ -120,9 +134,6 @@ def import_scheme_dialog(main_win: MainWindow) -> None:
 
     is_replace = clicked == btn_replace
     apply_stop_conditions = is_replace
-    if is_replace:
-        main_win._clear_tasks_no_anim()
-        main_win._stop_conditions_page.stop_image_path = None
 
     if (clicked == btn_append and isinstance(imported_stop_conditions, dict)
             and imported_stop_conditions.get("enabled", False)):
@@ -141,48 +152,104 @@ def import_scheme_dialog(main_win: MainWindow) -> None:
             return
         apply_stop_conditions = msg_sc.clickedButton() == btn_sc_yes
 
+    # ---- 阶段 1：清空前全量校验与内存预构建 ----
+    valid_raw_items = [copy.deepcopy(item) for item in tasks_data if isinstance(item, dict)]
+    skipped_invalid = len(tasks_data) - len(valid_raw_items)
+    if not valid_raw_items:
+        msg_err = styled_msgbox(main_win)
+        msg_err.setWindowTitle("导入失败")
+        if is_replace:
+            msg_err.setText("方案文件中没有有效的任务条目，已取消替换以保护当前任务列表。")
+        else:
+            msg_err.setText("方案文件中没有可追加的有效任务条目。")
+        exec_msgbox_centered(main_win, msg_err)
+        return
+
+    existing_names: set[str] = (
+        set() if is_replace
+        else {card.name_edit.text().strip() for card in main_win._task_cards}
+    )
     kept_names: set[str] = set()
     renamed_map: dict[str, str] = {}
-    for item in tasks_data:
-        if not isinstance(item, dict):
-            continue
+    prepared_items: list[dict] = []
+    auto_idx = len(existing_names) + 1
+
+    for item in valid_raw_items:
         restore_task_image(item)
         raw_name = item.get("name")
         orig_name = raw_name.strip() if isinstance(raw_name, str) else ""
         new_name = orig_name
-        existing = {card.name_edit.text().strip() for card in main_win._task_cards}
         if not new_name:
-            new_name = main_win._next_task_name()
-        elif new_name in existing:
+            while f"任务{auto_idx}" in existing_names:
+                auto_idx += 1
+            new_name = f"任务{auto_idx}"
+        elif new_name in existing_names:
             suffix = 2
-            while f"{new_name}({suffix})" in existing:
+            while f"{new_name}({suffix})" in existing_names:
                 suffix += 1
             new_name = f"{new_name}({suffix})"
         item["name"] = new_name
+        existing_names.add(new_name)
         if orig_name and new_name == orig_name:
             kept_names.add(orig_name)
         elif (orig_name and new_name != orig_name and orig_name not in kept_names
               and orig_name not in renamed_map):
             renamed_map[orig_name] = new_name
-        main_win._add_task(item, refresh_combo=False)
+        prepared_items.append(item)
 
-    main_win._refresh_stop_task_combo()
-
+    prepared_stop_sc = copy.deepcopy(imported_stop_conditions) if apply_stop_conditions else None
+    restored_stop_img = None
     if apply_stop_conditions:
-        if isinstance(imported_stop_conditions, dict):
-            tc = imported_stop_conditions.get("task_exec_count")
+        if isinstance(prepared_stop_sc, dict):
+            tc = prepared_stop_sc.get("task_exec_count")
             if isinstance(tc, dict) and isinstance(tc.get("task_name"), str):
                 stripped = tc["task_name"].strip()
                 if stripped in renamed_map:
                     tc["task_name"] = renamed_map[stripped]
-        restored = restore_stop_image(stop_image_filename, stop_image_data, None)
-        main_win._stop_conditions_page.apply_stop_conditions(
-            imported_stop_conditions,
-            stop_image_path=restored or "",
-            is_replace_mode=is_replace,
-        )
-        main_win._global_settings["stop_conditions"] = (
-            main_win._stop_conditions_page.collect_stop_conditions()
-        )
+        restored_stop_img = restore_stop_image(stop_image_filename, stop_image_data, None)
 
-    main_win._save_config()
+    # ---- 阶段 2：记录回滚快照并原子切换 UI ----
+    old_tasks_snapshot = [copy.deepcopy(card.to_dict()) for card in main_win._task_cards]
+    old_stop_snapshot = copy.deepcopy(main_win._collect_stop_conditions())
+    old_stop_image = main_win._stop_image_path
+
+    try:
+        if is_replace:
+            main_win._clear_tasks_no_anim()
+            main_win._stop_conditions_page.stop_image_path = None
+        for item in prepared_items:
+            main_win._add_task(item, refresh_combo=False)
+
+        main_win._refresh_stop_task_combo()
+
+        if apply_stop_conditions:
+            main_win._stop_conditions_page.apply_stop_conditions(
+                prepared_stop_sc,
+                stop_image_path=restored_stop_img or "",
+                is_replace_mode=is_replace,
+            )
+            main_win._global_settings["stop_conditions"] = (
+                main_win._stop_conditions_page.collect_stop_conditions()
+            )
+    except Exception as exc:
+        main_win._clear_tasks_no_anim()
+        for old_item in old_tasks_snapshot:
+            main_win._add_task(old_item, refresh_combo=False)
+        main_win._refresh_stop_task_combo()
+        main_win._stop_conditions_page.apply_stop_conditions(
+            old_stop_snapshot,
+            stop_image_path=old_stop_image or "",
+            is_replace_mode=True,
+        )
+        msg_fail = styled_msgbox(main_win)
+        msg_fail.setWindowTitle("导入失败")
+        msg_fail.setText(f"应用方案时出错，已回滚到导入前状态：\n{exc}")
+        exec_msgbox_centered(main_win, msg_fail)
+        return
+
+    main_win._save_config(notify_on_error=True)
+    if skipped_invalid > 0:
+        msg_warn = styled_msgbox(main_win)
+        msg_warn.setWindowTitle("导入提示")
+        msg_warn.setText(f"导入完成，已跳过 {skipped_invalid} 条格式无效的任务记录。")
+        exec_msgbox_centered(main_win, msg_warn)

@@ -19,7 +19,7 @@ from PyQt6.QtWidgets import (
     QLabel, QPushButton, QCheckBox, QLineEdit, QSlider, QScrollArea,
     QFrame, QComboBox, QSizePolicy,
 )
-from config_manager import SCREENSHOTS_DIR
+from config_manager import SCREENSHOTS_DIR, archive_local_image
 from styles.colors import (
     CLR_TEXT_MAIN, CLR_TEXT_SUB, CLR_CARD_BG, CLR_CARD_BORDER,
     CLR_BTN_PRIMARY, CLR_BTN_DANGER, CLR_CONTENT_BG,
@@ -354,16 +354,21 @@ class StopConditionsPage(QWidget):
         )
         if not path:
             return
-        self.stop_image_path = path
         pixmap = QPixmap(path)
         if pixmap.isNull():
-            self.stop_img_preview.setText("无效图片")
-            self.stop_img_preview.setStyleSheet(
-                "border: 2px dashed #EF5350; color: #EF5350; font-size: 11px;"
-                "border-radius: 6px;"
-            )
-            self.stop_image_path = None
+            if not self.stop_image_path:
+                self.stop_img_preview.setPixmap(QPixmap())
+                self.stop_img_preview.setText("无效图片")
+                self.stop_img_preview.setStyleSheet(
+                    "border: 2px dashed #EF5350; color: #EF5350; font-size: 11px;"
+                    "border-radius: 6px;"
+                )
+            self.stop_img_preview.setToolTip(f"所选文件无法作为图片加载：{path}")
             return
+        archived_path = archive_local_image(
+            path, default_stem="stop_upload", target_dir=SCREENSHOTS_DIR
+        )
+        self.stop_image_path = archived_path
         self.stop_img_preview.setPixmap(pixmap.scaled(
             60, 60, Qt.AspectRatioMode.KeepAspectRatio,
             Qt.TransformationMode.SmoothTransformation
@@ -371,6 +376,7 @@ class StopConditionsPage(QWidget):
         self.stop_img_preview.setStyleSheet(
             f"border: 1px solid {CLR_CARD_BORDER}; border-radius: 6px;"
         )
+        self.stop_img_preview.setToolTip("")
 
 
     def on_stop_img_capture(self) -> None:
@@ -599,7 +605,7 @@ class StopConditionsPage(QWidget):
             self.slider_stop_threshold.setValue(_safe_threshold(ims.get("threshold"), 90))
 
             raw_img = stop_image_path if stop_image_path is not None else ims.get("image_path")
-            image_path = raw_img if isinstance(raw_img, str) and raw_img.strip() else None
+            image_path = raw_img.strip() if isinstance(raw_img, str) and raw_img.strip() else None
             self.stop_image_path = image_path
             if image_path and os.path.exists(image_path):
                 pixmap = QPixmap(image_path)
@@ -611,23 +617,24 @@ class StopConditionsPage(QWidget):
                     self.stop_img_preview.setStyleSheet(
                         f"border: 1px solid {CLR_CARD_BORDER}; border-radius: 6px;"
                     )
+                    self.stop_img_preview.setToolTip("")
                 else:
-                    self.stop_image_path = None
                     self.stop_img_preview.setPixmap(QPixmap())
                     self.stop_img_preview.setText("无效图片")
                     self.stop_img_preview.setStyleSheet(
                         "border: 2px dashed #EF5350; color: #EF5350; font-size: 11px; border-radius: 6px;"
                     )
+                    self.stop_img_preview.setToolTip(f"无法解码图片：{image_path}")
                     self.chk_stop_cond3.blockSignals(True)
                     self.chk_stop_cond3.setChecked(False)
                     self.chk_stop_cond3.blockSignals(False)
             elif image_path:
-                self.stop_image_path = None
                 self.stop_img_preview.setPixmap(QPixmap())
                 self.stop_img_preview.setText("图片已丢失")
                 self.stop_img_preview.setStyleSheet(
                     "border: 2px dashed #EF5350; color: #EF5350; font-size: 11px; border-radius: 6px;"
                 )
+                self.stop_img_preview.setToolTip(f"文件不存在：{image_path}")
                 self.chk_stop_cond3.blockSignals(True)
                 self.chk_stop_cond3.setChecked(False)
                 self.chk_stop_cond3.blockSignals(False)
@@ -638,6 +645,7 @@ class StopConditionsPage(QWidget):
                 self.stop_img_preview.setStyleSheet(
                     f"border: 2px dashed {CLR_CARD_BORDER}; color: {CLR_TEXT_SUB}; font-size: 11px; border-radius: 6px;"
                 )
+                self.stop_img_preview.setToolTip("")
                 if self.chk_stop_cond3.isChecked():
                     self.chk_stop_cond3.blockSignals(True)
                     self.chk_stop_cond3.setChecked(False)

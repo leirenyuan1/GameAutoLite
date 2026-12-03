@@ -23,7 +23,7 @@ from PyQt6.QtWidgets import (
 
 import image_engine
 import overlay_selector
-from config_manager import SCREENSHOTS_DIR
+from config_manager import SCREENSHOTS_DIR, archive_local_image
 from pages.utils import DefaultIntValidator
 from styles.icons import IconButton, button_icon, ICON_BTN, ICON_CARD
 from styles.colors import (
@@ -555,22 +555,28 @@ class CollapsibleTaskCard(QFrame):
         )
         if not path:
             return
-        self._image_path = path
         pixmap = QPixmap(path)
         if pixmap.isNull():
-            self.img_preview.setText("无效图片")
-            self.img_preview.setStyleSheet(
-                "border: 2px dashed #EF5350; color: #EF5350; font-size: 11px;"
-                "border-radius: 6px;"
-            )
-            self._image_path = None
+            if not self._image_path:
+                self.img_preview.setPixmap(QPixmap())
+                self.img_preview.setText("无效图片")
+                self.img_preview.setStyleSheet(
+                    "border: 2px dashed #EF5350; color: #EF5350; font-size: 11px;"
+                    "border-radius: 6px;"
+                )
+            self.img_preview.setToolTip(f"所选文件无法作为图片加载：{path}")
             return
+        archived_path = archive_local_image(
+            path, default_stem="upload_img", target_dir=SCREENSHOTS_DIR
+        )
+        self._image_path = archived_path
         self.img_preview.setPixmap(pixmap.scaled(
             60, 60, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
         ))
         self.img_preview.setStyleSheet(
             f"border: 1px solid {CLR_CARD_BORDER}; border-radius: 6px;"
         )
+        self.img_preview.setToolTip("")
         self._update_image_warning()
 
     def _on_screenshot_capture(self) -> None:
@@ -793,11 +799,13 @@ class CollapsibleTaskCard(QFrame):
 
     def _update_image_warning(self) -> None:
         if self._image_path and not os.path.exists(self._image_path):
+            self.img_preview.setPixmap(QPixmap())
             self.img_preview.setText("图片文件已丢失")
             self.img_preview.setStyleSheet(
                 "border: 2px dashed #EF5350; color: #EF5350; font-size: 10px;"
                 "border-radius: 6px;"
             )
+            self.img_preview.setToolTip(f"文件不存在：{self._image_path}")
 
     def check_image_exists(self) -> bool:
         """检查图片文件是否存在, 若不存在则更新预览提示."""
@@ -1140,23 +1148,40 @@ class CollapsibleTaskCard(QFrame):
         }
 
     def from_dict(self, data: dict) -> None:
-        self.name_edit.setText((data.get("name") or "").strip())  # or "" 防 None
-        self._last_valid_name = self.name_edit.text().strip()
+        if not isinstance(data, dict):
+            data = {}
+        raw_name = data.get("name")
+        clean_name = raw_name.strip() if isinstance(raw_name, str) else ""
+        self.name_edit.setText(clean_name)
+        self._last_valid_name = clean_name
         raw_en = data.get("enabled", True)
         enabled = raw_en if isinstance(raw_en, bool) else (True if raw_en is None else bool(raw_en))
         self.chk_enabled.setChecked(enabled)
         self._is_enabled = enabled
         self._update_header_style()
-        self._image_path = data.get("image_path") or None
-        if self._image_path:
-            pixmap = QPixmap(self._image_path)
+        raw_img = data.get("image_path")
+        img_path = raw_img.strip() if isinstance(raw_img, str) and raw_img.strip() else None
+        self._image_path = img_path
+        if not img_path:
+            self.img_preview.setPixmap(QPixmap())
+            self.img_preview.setText("无图片")
+            self.img_preview.setStyleSheet(
+                f"border: 2px dashed {CLR_CARD_BORDER}; color: {CLR_TEXT_SUB}; font-size: 11px;"
+                "border-radius: 6px;"
+            )
+            self.img_preview.setToolTip("")
+        elif not os.path.exists(img_path):
+            self._update_image_warning()
+        else:
+            pixmap = QPixmap(img_path)
             if pixmap.isNull():
+                self.img_preview.setPixmap(QPixmap())
                 self.img_preview.setText("无效图片")
                 self.img_preview.setStyleSheet(
                     "border: 2px dashed #EF5350; color: #EF5350; font-size: 10px;"
                     "border-radius: 6px;"
                 )
-                self._image_path = None
+                self.img_preview.setToolTip(f"无法解码图片：{img_path}")
             else:
                 self.img_preview.setPixmap(pixmap.scaled(
                     60, 60, Qt.AspectRatioMode.KeepAspectRatio,
@@ -1165,13 +1190,7 @@ class CollapsibleTaskCard(QFrame):
                 self.img_preview.setStyleSheet(
                     f"border: 1px solid {CLR_CARD_BORDER}; border-radius: 6px;"
                 )
-                self._update_image_warning()
-        else:
-            self.img_preview.setText("无图片")
-            self.img_preview.setStyleSheet(
-                f"border: 2px dashed {CLR_CARD_BORDER}; color: {CLR_TEXT_SUB}; font-size: 11px;"
-                "border-radius: 6px;"
-            )
+                self.img_preview.setToolTip("")
         raw_threshold = data.get("threshold", 90)
         th_val = 90
         if not isinstance(raw_threshold, bool) and raw_threshold is not None:
@@ -1239,12 +1258,26 @@ class CollapsibleTaskCard(QFrame):
         self.edit_cooldown_min.setText(str(0 if c_min is None else c_min))
         self.edit_cooldown_max.setText(str(0 if c_max is None else c_max))
 
-        if data.get("click_on_match", False):
+        want_click_on_match = bool(data.get("click_on_match", False))
+        want_multi_region = bool(data.get("multi_region", False)) and not want_click_on_match
+        if want_click_on_match:
             self.chk_click_on_match.setChecked(True)
-        if data.get("multi_region", False):
+        else:
+            if self.chk_click_on_match.isChecked():
+                self.chk_click_on_match.setChecked(False)
+            self._click_on_match = False
+
+        if want_multi_region:
             self._multi_region = True
             self.chk_multi_region.setChecked(True)
             self.btn_region.setText("框选")
+        else:
+            if self.chk_multi_region.isChecked():
+                self.chk_multi_region.setChecked(False)
+            self._multi_region = False
+            if not want_click_on_match:
+                self.btn_region.setText("设定")
+                self.btn_region.setDisabled(False)
         raw_regions = data.get("regions") or []
         if isinstance(raw_regions, (list, tuple)):
             valid_regs = []

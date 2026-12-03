@@ -2,7 +2,9 @@
 主窗口 (main_window.py)
 """
 
+import copy
 import logging
+import math
 import os
 import re
 import sys
@@ -25,9 +27,12 @@ from styles.colors import *           # noqa: F403
 from styles.qss import get_global_qss
 from styles.icons import set_label_icon, ICON_STATUS
 from engine import EngineThread
+import config_manager
 from config_manager import (
-    save_config, load_config, CONFIG_FILE, SCREENSHOTS_DIR,
+    save_config, load_config, load_config_result, CONFIG_FILE, SCREENSHOTS_DIR,
 )
+
+_ORIG_LOAD_CONFIG = load_config
 from hotkey_manager import HotkeyManager
 from widgets.sidebar import SideBar, STATUS_ICON_SPECS
 from widgets.floating_widget import FloatingWidget
@@ -86,6 +91,8 @@ class MainWindow(QMainWindow):
         self._preview_timer = QTimer(self)
         self._preview_timer.setSingleShot(True)
         self._preview_timer.timeout.connect(self._preview_hide)
+        self._startup_config_warning: str | None = None
+        self._startup_warning_shown = False
 
         self._setup_ui()
         self._load_config()
@@ -590,10 +597,17 @@ class MainWindow(QMainWindow):
         """同步当前状态到悬浮窗并显示"""
         if not self._floating_widget:
             self._floating_widget = FloatingWidget(self)
-            # 从配置恢复位置记忆
+            # 从配置恢复位置记忆（校验合法二维有限坐标）
             pos_data = self._global_settings.get("floating_widget_pos")
-            if pos_data and len(pos_data) == 2:
-                self._floating_widget._last_pos = QPoint(pos_data[0], pos_data[1])
+            if (
+                isinstance(pos_data, (list, tuple))
+                and len(pos_data) == 2
+                and all(
+                    isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+                    for v in pos_data
+                )
+            ):
+                self._floating_widget._last_pos = QPoint(int(pos_data[0]), int(pos_data[1]))
 
         # 应用透明度设置（从 UI 控件读取当前值，而不是 _global_settings）
         opacity = self.slider_opacity.value() / 100.0
@@ -785,7 +799,7 @@ class MainWindow(QMainWindow):
                 self.sidebar.nav_stop.setToolTip(f"停止条件警告: {'; '.join(warnings)}")
                 logger.warning(f"停止条件警告: {'; '.join(warnings)}")
 
-        self._save_config()  # 参数校验全部通过后自动存盘 (BUG-09)
+        self._save_config(notify_on_error=True)  # 参数校验全部通过后自动存盘 (BUG-09)
         # 启动前安全清理所有卡片上的测试高亮浮窗
         for c in self._task_cards:
             if hasattr(c, "close_highlight_overlay"):
@@ -1281,15 +1295,29 @@ class MainWindow(QMainWindow):
     def _on_import(self) -> None:
         scheme_io.import_scheme_dialog(self)
 
-    def _save_config(self) -> None:
+    def _save_config(self, notify_on_error: bool = False) -> bool:
         self._sync_settings_to_global()
-        save_config(
+        res = save_config(
             self._global_settings,
             [card.to_dict() for card in self._task_cards],
         )
+        ok = (res is not False)
+        if not ok:
+            logger.error("配置写入磁盘失败，请检查磁盘空间或目录权限。")
+            if notify_on_error and QApplication.platformName() != "offscreen":
+                msg = self._styled_msgbox()
+                msg.setWindowTitle("保存配置失败")
+                msg.setText("无法保存配置到磁盘，请检查磁盘空间或软件目录写入权限。")
+                self._exec_msgbox_centered(msg)
+        return ok
 
     def _load_config(self) -> None:
-        data = load_config()
+        if load_config is _ORIG_LOAD_CONFIG and config_manager.load_config is _ORIG_LOAD_CONFIG:
+            data, warning_msg = load_config_result()
+        else:
+            data, warning_msg = load_config(), None
+        if warning_msg:
+            self._startup_config_warning = warning_msg
         if data is None:
             self._global_settings["hotkeys"] = [{"key": "f8", "enabled": True}]
             self._global_settings["hotkeys_enabled"] = True
@@ -1347,6 +1375,20 @@ class MainWindow(QMainWindow):
         sc = self._global_settings.get("stop_conditions")
         self._stop_conditions_page.apply_stop_conditions(sc if isinstance(sc, dict) else {})
 
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        if (self._startup_config_warning and not self._startup_warning_shown
+                and QApplication.platformName() != "offscreen"):
+            self._startup_warning_shown = True
+            warn_text = self._startup_config_warning
+            QTimer.singleShot(0, lambda msg_txt=warn_text: self._show_startup_config_warning(msg_txt))
+
+    def _show_startup_config_warning(self, warn_text: str) -> None:
+        msg = self._styled_msgbox()
+        msg.setWindowTitle("配置读取异常")
+        msg.setText(warn_text)
+        self._exec_msgbox_centered(msg)
+
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         size = self.size()
@@ -1400,7 +1442,7 @@ class MainWindow(QMainWindow):
                 self._global_settings["floating_widget_pos"] = [pos.x(), pos.y()]
             self._floating_widget.close()
             self._floating_widget = None
-        self._save_config()
+        self._save_config(notify_on_error=True)
         import image_engine
         image_engine.close_thread_sct()
         super().closeEvent(event)
