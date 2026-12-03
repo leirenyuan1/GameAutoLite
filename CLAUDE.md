@@ -36,7 +36,7 @@ python -B -m unittest discover -s tests -v
 node tests/phase4_regressions.cjs all --playwright <playwright模块路径> --out <临时输出目录>
 ~~~~
 
-浏览器套件当前为 58 项；以运行输出为准。它离线加载 `docs/index.html` 并阻断外部请求；默认输出目录 `tests/phase4-results/` 已由 `.gitignore` 忽略。
+浏览器套件当前为 59 项；以运行输出为准。它离线加载 `docs/index.html` 并阻断外部请求；默认输出目录 `tests/phase4-results/` 已由 `.gitignore` 忽略。
 
 安装项目依赖及 PyInstaller：
 

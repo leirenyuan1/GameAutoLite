@@ -184,7 +184,7 @@ button.danger:hover:not(:disabled){color:white;filter:brightness(1.06);backgroun
 </style>
 </head>
 <body>
-<header class="topbar"><div class="brand"><div class="brand-mark" data-icon="gamepad"></div><div><h1>GameAutoLite</h1><span class="muted">浏览器交互体验 · 蓝天白云工作台</span></div></div><div class="row"><span class="badge">离线沙盒</span><span class="badge">纯前端模拟 · 零安装</span></div></header>
+<header class="topbar"><div class="brand"><div class="brand-mark" data-icon="gamepad"></div><div><h1>GameAutoLite</h1><span class="muted">浏览器交互体验 · 蓝天白云工作台</span></div></div><div class="row"><span class="badge">离线沙盒</span><span class="badge">纯前端模拟 · 零安装</span><button id="reset-demo" title="清空本浏览器保存的演示数据并恢复默认配置"><span data-icon="rotate-ccw"></span>恢复默认</button></div></header>
 <main class="workspace">
  <section class="window" id="app-window" aria-label="GameAutoLite 模拟器主窗口">
   <div class="titlebar"><span class="row"><span data-icon="gamepad"></span>GameAutoLite <span class="muted">/ 浏览器模拟</span></span><div class="row"><span id="pin-badge" hidden>内部置顶</span><button id="minimize-btn" class="icon-btn" aria-label="最小化演示主窗口" title="仅折叠演示主窗口" data-icon="chevron-down"></button><span class="window-dots"><i></i><i></i><i></i></span></div></div>
@@ -433,6 +433,7 @@ function applyLocks() {
   const locked=appState.engine.running || !!appState.ui.selection;
   $('add-task').disabled=locked;
   if($('clear-stats')) $('clear-stats').disabled=locked;
+  if($('reset-demo')) $('reset-demo').disabled=locked;
   $$('.task-card').forEach((el,index) => {
     const task=taskById(el.dataset.taskId);
     $$('input,select,button',el).forEach(c => {
@@ -1128,6 +1129,25 @@ function clearStats() {
   if($('stats-dialog').open)$('stats-dialog').close();if($('scatter-dialog').open)$('scatter-dialog').close();
   persistStats();renderRuntime();renderDashboard();if(phoneAuthorized())refreshPhone();showToast('演示统计已清空');
 }
+function resetDemo() {
+  if(appState.engine.running || appState.ui.selection)return;
+  if(!window.confirm('确定要恢复默认演示状态吗？将清空本浏览器保存的任务配置与统计数据，恢复初始 3 个演示任务。'))return;
+  if(appState.engine.running || appState.ui.selection)return;
+  lifecycle.backup.generation++;cancelUI('stats-save');
+  try{window.localStorage.removeItem(STORAGE_KEY);window.localStorage.removeItem(STATS_KEY);}catch(error){}
+  appState.storage.memory=null;appState.stats.storage.memory=null;
+  appState.settings={scanInterval:200,moveSpeed:1,clickSpeed:1,hotkeys:true,alwaysTop:false,autoMinimize:false,floating:true,alwaysFloating:false,opacity:100};
+  appState.stop={enabled:false,countEnabled:false,taskId:'',count:5,timeEnabled:false,minutes:10};
+  loadConfig(null,true);loadStats(null,true);
+  appState.stats.mode='session';appState.stats.hover=null;appState.stats.query='';appState.stats.dialogSort='matches';
+  Object.assign(appState.engine,{phase:'idle',detail:{},startedAt:0,elapsedMs:0,runClicks:0,runTriggers:0,taskCounts:{},cursorIndex:0,taskId:null,deadline:Infinity,stopReason:null,action:'idle'});
+  appState.game.trace=[];appState.game.ripples=[];appState.game.highlights={};appState.game.manualHits=0;appState.game.lastAction=null;
+  appState.ui.minimized=false;appState.ui.feedback={};
+  if($('stats-dialog').open)$('stats-dialog').close();if($('scatter-dialog').open)$('scatter-dialog').close();
+  if(appState.remote.enabled)setRemoteEnabled(false);
+  appState.remote.ip='192.168.1.100';appState.remote.port=8080;$('remote-ip').value='192.168.1.100';$('remote-port').value='8080';updateRemoteAddress();
+  renderTasks();renderStop();renderSettings();renderRuntime();renderDashboard();persistConfig();persistStats();showToast('已恢复默认演示状态');
+}
 function renderDashboard() {
   const s=appState.stats;if(!s.history || !s.session)return;
   const scope=activeStatsScope(),totals=statsTotals(scope),running=appState.engine.running && s.session.id===appState.engine.sessionId;
@@ -1285,6 +1305,7 @@ function bindEvents() {
   $$('[data-frequency]').forEach(button => button.addEventListener('click',() => setPhoneFrequency(button.dataset.frequency)));
   $$('[data-mode]').forEach(button=>button.addEventListener('click',()=>{appState.stats.mode=button.dataset.mode;renderDashboard();}));
   $('clear-stats').addEventListener('click',clearStats);
+  $('reset-demo').addEventListener('click',resetDemo);
   $('all-matches').addEventListener('click',()=>openStatsDialog('matches'));$('all-clicks').addEventListener('click',()=>openStatsDialog('clicks'));
   $('stats-search').addEventListener('input',event=>{appState.stats.query=event.target.value;renderStatsDialog();});$('stats-sort').addEventListener('change',event=>{appState.stats.dialogSort=event.target.value;renderStatsDialog();});
   $$('[data-close]').forEach(button=>button.addEventListener('click',()=>$(button.dataset.close).close()));

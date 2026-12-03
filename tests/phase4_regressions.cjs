@@ -385,6 +385,34 @@ groups.integration=async()=>{
     assert.deepEqual(reloaded.session,{matches:0,clicks:0,totalScore:0});assert.deepEqual(reloaded.history,{matches:0,clicks:0,totalScore:0});
     return after;
   });
+  await test('integration reset demo restores default tasks settings and stats and persists across reload',async page=>{
+    await configureRun(page);await page.locator('#engine-toggle').click();
+    await page.waitForFunction(()=>appState.engine.phase==='stopped-count');
+    await page.locator('#nav-tasks').click();
+    for(let i=0;i<3;i++)await page.locator('[data-action="delete"]').first().click();
+    await page.locator('#nav-settings').click();
+    await page.locator('#scan-interval').fill('555');await page.locator('#scan-interval').press('Tab');
+    await page.reload();
+    const dirty=await page.evaluate(()=>({tasks:appState.tasks.length,scan:appState.settings.scanInterval,history:statsTotals(appState.stats.history)}));
+    assert.equal(dirty.tasks,0);assert.equal(dirty.scan,555);assert.ok(dirty.history.matches>0);
+    await page.evaluate(()=>{window.__origConfirm=window.confirm;window.confirm=()=>false;});
+    await page.locator('#reset-demo').click();
+    const canceled=await page.evaluate(()=>({tasks:appState.tasks.length,scan:appState.settings.scanInterval,matches:statsTotals(appState.stats.history).matches}));
+    assert.deepEqual(canceled,{tasks:0,scan:555,matches:dirty.history.matches});
+    await page.evaluate(()=>{window.confirm=window.__origConfirm;});
+    await page.locator('#reset-demo').click();
+    const reset=await page.evaluate(()=>({names:appState.tasks.map(t=>t.name),scan:appState.settings.scanInterval,stopTaskId:appState.stop.taskId,firstId:appState.tasks[0]?.id,session:statsTotals(appState.stats.session),history:statsTotals(appState.stats.history)}));
+    assert.deepEqual(reset.names,['任务1','任务2','任务3']);assert.equal(reset.scan,200);assert.equal(reset.stopTaskId,reset.firstId);
+    assert.deepEqual(reset.session,{matches:0,clicks:0,totalScore:0});assert.deepEqual(reset.history,{matches:0,clicks:0,totalScore:0});
+    await page.locator('#engine-toggle').click();await page.waitForFunction(()=>appState.engine.running);
+    assert.equal(await page.locator('#reset-demo').isDisabled(),true);
+    await page.locator('#engine-toggle').click();await page.waitForFunction(()=>!appState.engine.running);
+    assert.equal(await page.locator('#reset-demo').isDisabled(),false);
+    await page.reload();
+    const reloaded=await page.evaluate(()=>({names:appState.tasks.map(t=>t.name),scan:appState.settings.scanInterval,stopTaskId:appState.stop.taskId,firstId:appState.tasks[0]?.id}));
+    assert.deepEqual(reloaded.names,['任务1','任务2','任务3']);assert.equal(reloaded.scan,200);assert.equal(reloaded.stopTaskId,reloaded.firstId);
+    return {dirty,canceled,reset,reloaded};
+  });
 };
 groups.auth=async()=>{
   for(const frequency of [1000,2000,5000])for(const valid of [true,false])await test(`P4-01 checking frequency ${frequency} ${valid?'success':'failure'}`,async page=>{
