@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="760" viewBox="0 0 1200 760" role="img" aria-labelledby="title desc">
+  <title id="title">冻结底图与四倍放大镜框选原理示意</title>
+  <desc id="desc">桌面端选区原理示意：冻结底图、选框、四倍局部放大和十字准星。浏览器演示仅在游戏画布内选择区域，不捕获真实桌面。</desc>
+  <defs>
+    <style>text{font-family:'Segoe UI','Microsoft YaHei','PingFang SC',sans-serif;fill:#1A2B3C}.sub{font-size:13px;fill:#7A9AB8}.label{font-size:15px}.heading{font-size:20px;font-weight:600}.blue{fill:#2196F3}</style>
+    <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse"><path d="M24 0H0v24" fill="none" stroke="#D6E9FA" stroke-width=".7"/></pattern>
+    <pattern id="pixels" width="16" height="16" patternUnits="userSpaceOnUse"><path d="M16 0H0v16" fill="none" stroke="#D6E9FA" stroke-width=".6"/></pattern>
+    <clipPath id="sceneClip"><rect x="40" y="145" width="744" height="478" rx="12"/></clipPath>
+    <clipPath id="zoomClip"><rect x="833" y="195" width="302" height="280" rx="8"/></clipPath>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0l10 5L0 10" fill="#64B5F6"/></marker>
+  </defs>
+  <path fill="#F5FAFF" d="M0 0h1200v760H0z"/><text x="40" y="50" font-size="26" font-weight="700">精准选区</text><text x="40" y="79" class="sub">冻结底图 · 四倍放大镜 · 逻辑坐标</text>
+  <rect x="938" y="31" width="222" height="31" rx="15" fill="#EAF4FD"/><text x="1049" y="52" text-anchor="middle" font-size="12" fill="#5A7A9A">桌面端原理示意 · 非实时截图</text>
+  <rect x="40" y="103" width="744" height="34" rx="6" fill="#EAF4FD"/><text x="57" y="125" font-size="13" fill="#5A7A9A">冻结场景示意 / 从左上角拖向右下角框选目标</text>
+  <rect x="40" y="145" width="744" height="478" rx="12" fill="#E8F4FD" stroke="#D6E9FA"/>
+  <g clip-path="url(#sceneClip)">
+    <path d="M40 473q120-87 249-32t218-19 277 5v196H40z" fill="#EAF4FD"/><path d="M40 145h744v478H40z" fill="url(#grid)"/>
+    <rect x="95" y="218" width="632" height="53" rx="8" fill="#FFFFFF"/><text x="119" y="251" class="heading">模拟游戏场景</text><text x="561" y="250" class="sub">画面已冻结</text>
+    <rect x="137" y="329" width="174" height="109" rx="10" fill="#FFFFFF" stroke="#D6E9FA"/><text x="224" y="376" text-anchor="middle" class="label">日常副本</text><text x="224" y="404" text-anchor="middle" class="sub">95.4%</text>
+    <rect x="384" y="329" width="255" height="109" rx="10" fill="#FFFFFF" stroke="#64B5F6"/><path d="M408 371h28v27h-28zM422 363v43M404 378h36" fill="none" stroke="#2196F3" stroke-width="2"/><text x="462" y="376" class="label">领取奖励</text><text x="462" y="404" class="sub">98.2%</text>
+    <path d="M40 145h744v478H40z M372 317v133h279V317z" fill="#1A2B3C" fill-opacity=".13" fill-rule="evenodd"/>
+    <rect x="372" y="317" width="279" height="133" fill="none" stroke="#2196F3" stroke-width="2"/>
+    <g fill="#FFFFFF" stroke="#2196F3" stroke-width="2"><rect x="368" y="313" width="8" height="8"/><rect x="647" y="313" width="8" height="8"/><rect x="368" y="446" width="8" height="8"/><rect x="647" y="446" width="8" height="8"/></g>
+    <path d="M651 288v188M622 450h58" stroke="#EF5350" stroke-width="1.5" stroke-dasharray="5 4"/>
+    <rect x="372" y="463" width="279" height="32" rx="6" fill="#FFFFFF" stroke="#D6E9FA"/><text x="387" y="484" font-size="12" class="blue">示例选框：x=332, y=172, 279 × 133</text>
+    <rect x="95" y="548" width="632" height="38" rx="6" fill="#FFFFFF"/><text x="115" y="572" font-size="13" fill="#5A7A9A">选区过程中拒绝 F8 启停，Esc 可取消，避免选区与运行争用。</text>
+  </g>
+  <path d="M662 320C754 272 780 249 821 249" fill="none" stroke="#64B5F6" stroke-width="2" stroke-dasharray="7 5" marker-end="url(#arrow)"/>
+  <rect x="812" y="145" width="348" height="478" rx="12" fill="#FFFFFF" stroke="#D6E9FA"/><text x="833" y="178" class="heading">局部放大镜</text><text x="1116" y="178" text-anchor="end" font-size="18" class="blue">4×</text>
+  <g clip-path="url(#zoomClip)"><path d="M833 195h302v280H833z" fill="#E8F4FD"/>
+    <g transform="translate(984 335) scale(4) translate(-651 -450)"><path d="M575 415h130v80H575z" fill="#E8F4FD"/><rect x="384" y="329" width="255" height="109" rx="10" fill="#FFFFFF" stroke="#64B5F6"/><path d="M372 450h279V317" fill="none" stroke="#2196F3" stroke-width="2"/><rect x="647" y="446" width="8" height="8" fill="#FFFFFF" stroke="#2196F3" stroke-width="2"/></g>
+    <path d="M833 195h302v280H833z" fill="url(#pixels)"/><path d="M984 195v280M833 335h302" stroke="#EF5350" stroke-width="1.5" stroke-dasharray="6 4"/><circle cx="984" cy="335" r="4" fill="#EF5350"/>
+  </g>
+  <rect x="833" y="195" width="302" height="280" rx="8" fill="none" stroke="#D6E9FA"/><text x="833" y="507" class="label">准星坐标：611, 305（示例）</text><text x="833" y="536" class="sub">同一冻结区域，按 4 倍比例放大。</text><text x="833" y="562" class="sub">选择范围与最终坐标保持对应。</text><text x="833" y="598" font-size="12" fill="#5A7A9A">DPR 决定清晰度，逻辑坐标决定选区。</text>
+  <rect x="40" y="645" width="1120" height="59" rx="8" fill="#EAF4FD"/><text x="59" y="670" class="label">能力边界</text><text x="159" y="670" font-size="13" fill="#5A7A9A">本图说明桌面端冻结选区原理。浏览器 Demo 仅在游戏画布内框选，不截取或控制真实桌面。</text><text x="159" y="691" font-size="12" fill="#7A9AB8">图中的选框、坐标与放大镜均为自包含矢量示例。</text><text x="40" y="736" class="sub">功能原理示意图 · 系统字体兜底 · 无外部图像或字体资源</text>
+</svg>

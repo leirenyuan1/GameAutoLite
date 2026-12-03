@@ -1,0 +1,1294 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>GameAutoLite · 浏览器交互体验</title>
+<style>
+/* A · Palette: styles/colors.py, all sixteen constants. */
+:root{--sidebar-bg:#E8F4FD;--sidebar-sel:#FFFFFF;--sidebar-text:#5A7A9A;--sidebar-act:#2196F3;--content-bg:#F5FAFF;--card-bg:#FFFFFF;--card-border:#D6E9FA;--card-header:#EAF4FD;--text-main:#1A2B3C;--text-sub:#7A9AB8;--btn-primary:#2196F3;--btn-danger:#EF5350;--btn-success:#43A047;--accent-line:#64B5F6;--status-warn:#FF9800;--status-err:#E65100}
+
+/* 基础控件与共享组件 */
+*{box-sizing:border-box}
+body{margin:0;background:var(--content-bg);color:var(--text-main);font:13px/1.6 'Segoe UI','Microsoft YaHei',sans-serif}
+button,input,select{font:inherit;color:inherit}
+button,input,select{border:1px solid var(--card-border);border-radius:6px;background:white}
+button{cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:6px 11px;white-space:nowrap}
+button:hover:not(:disabled){border-color:var(--btn-primary);color:var(--btn-primary);background:var(--content-bg)}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--accent-line);outline-offset:2px}
+button:disabled,input:disabled,select:disabled{cursor:default;opacity:.5}
+input:not([type=checkbox]):not([type=range]),select{padding:6px 8px;min-width:0}
+input[type=checkbox],input[type=range]{accent-color:var(--btn-primary)}
+input[type=number]{width:82px}
+input[type=range]{min-width:90px;flex:1}
+label{display:inline-flex;align-items:center;gap:7px}
+svg.icon{width:18px;height:18px;flex-shrink:0;vertical-align:middle}
+h1,h2,h3,p{margin:0}
+h1{font-size:21px;line-height:1.35}
+h2{font-size:17px}
+h3{font-size:13px}
+small,.muted{color:var(--text-sub)}
+[hidden]{display:none!important}
+.primary{background:var(--btn-primary);color:white;border-color:transparent}
+.success{background:var(--btn-success);color:white;border-color:transparent}
+.danger{background:var(--btn-danger);color:white;border-color:transparent}
+button.primary:hover:not(:disabled),button.success:hover:not(:disabled),button.danger:hover:not(:disabled){color:white;filter:brightness(1.06);background:var(--btn-primary)}
+.icon-btn{padding:4px;min-width:28px;height:28px}
+.row{display:flex;gap:9px;align-items:center;flex-wrap:wrap}
+.between{justify-content:space-between}
+.stack{display:grid;gap:12px}
+.badge{display:inline-flex;align-items:center;gap:5px;border-radius:20px;background:var(--card-header);color:var(--sidebar-text);font-size:11px;padding:3px 9px}
+.badge.live{color:var(--btn-success);background:#edf8ed}
+.card{background:var(--card-bg);border:1px solid var(--card-border);border-radius:10px;overflow:hidden}
+.card-title{padding:11px 15px;border-bottom:1px solid var(--card-border);background:var(--card-header);display:flex;gap:8px;align-items:center}
+.card-body{padding:15px}
+.page-heading{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:16px}
+.hint{background:var(--content-bg);border:1px solid var(--card-border);padding:10px 12px;border-radius:7px;color:var(--sidebar-text);font-size:12px}
+.warning{color:var(--status-err);background:#fff7ec;border-color:#ffe0b2}
+.field{display:flex;align-items:center;gap:9px;min-height:36px;flex-wrap:wrap}
+.field>span:first-child{min-width:82px}
+.divider{height:1px;background:var(--card-border);margin:8px 0}
+.section-label{color:var(--text-sub);font-size:11px;letter-spacing:1px;text-transform:uppercase}
+/* 工作台、窗口与五页导航 */
+.topbar{height:78px;padding:16px 28px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--card-border);background:rgba(255,255,255,.8)}
+.topbar .brand{display:flex;align-items:center;gap:11px}
+.brand-mark{width:42px;height:42px;background:var(--card-header);border-radius:12px;display:grid;place-items:center;color:var(--btn-primary)}
+.brand-mark svg{width:29px;height:29px}
+.workspace{max-width:1760px;margin:auto;padding:22px 26px;display:grid;grid-template-columns:minmax(650px,1.45fr) minmax(350px,1fr);gap:20px;align-items:start}
+.window{border:1px solid var(--card-border);border-radius:12px;overflow:hidden;background:var(--content-bg);box-shadow:0 8px 30px #5a7a9a12;position:relative}
+.window.pinned{box-shadow:0 0 0 2px var(--accent-line),0 8px 30px #5a7a9a12;z-index:3}
+.titlebar{height:37px;background:white;display:flex;align-items:center;justify-content:space-between;padding:0 12px;border-bottom:1px solid var(--card-border);font-size:12px}
+.window-dots{display:flex;gap:5px}
+.window-dots i{height:6px;width:6px;border-radius:50%;background:var(--card-border)}
+.app-body{display:flex;height:716px;min-height:590px}
+.sidebar{width:130px;flex:0 0 130px;background:var(--sidebar-bg);display:flex;flex-direction:column;padding:16px 8px 12px}
+.logo{text-align:center;color:var(--btn-primary);font-weight:700;font-size:12px;padding-bottom:15px;border-bottom:1px solid var(--card-border)}
+.logo svg{display:block;width:32px;height:32px;margin:0 auto 4px}
+.nav{display:grid;gap:5px;margin-top:15px}
+.nav button{justify-content:flex-start;border:none;background:transparent;color:var(--sidebar-text);height:41px;padding:8px 10px;font-size:13px}
+.nav button[aria-selected=true]{background:var(--sidebar-sel);color:var(--sidebar-act);box-shadow:0 2px 6px #2196f308}
+.sidebar-bottom{margin-top:auto;border-top:1px solid var(--card-border);padding-top:10px}
+.status-panel{display:grid;grid-template-rows:repeat(3,24px);gap:2px;margin-bottom:10px}
+.status-row{display:flex;align-items:center;gap:4px;min-width:0;font-size:12px;color:var(--text-sub)}
+.status-row svg{width:16px;height:16px}
+.status-text{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.sidebar-bottom>button{width:100%;font-size:12px;padding:9px 4px}
+.content{padding:21px 18px;flex:1;min-width:0;overflow:auto;scrollbar-color:var(--card-border) transparent}
+.content .page[hidden]{display:none}
+/* 任务卡片与配置表单 */
+.task-card{margin-bottom:12px}
+.task-header{display:flex;align-items:center;gap:6px;background:var(--card-header);padding:9px 11px}
+.task-card.off .task-header{background:#F2F6FA}
+.task-name{flex:1;min-width:30px;width:50px;background:transparent!important;border-color:transparent!important;font-weight:600;padding:3px!important}
+.task-name.invalid{border-color:var(--btn-danger)!important;background:#fff5f4!important}
+.task-header .toggle{color:var(--sidebar-text)}
+.task-actions{display:flex;gap:3px}
+.task-content{padding:13px;display:grid;gap:8px}
+.target-thumb{width:48px;height:45px;display:grid;place-items:center;border-radius:8px;background:var(--card-header);color:var(--btn-primary);flex-shrink:0}
+.target-thumb svg{width:25px;height:25px}
+.task-target{flex:1;min-width:120px}
+.test-btn{width:100%;margin-top:5px;color:var(--btn-primary)}
+.test-btn.pass{background:#edf8ed;color:var(--btn-success);border-color:var(--btn-success)}
+.test-btn.fail{background:#fff6e9;color:var(--status-warn);border-color:var(--status-warn)}
+.test-btn.pass:hover:not(:disabled){color:var(--btn-success)}
+.test-btn.fail:hover:not(:disabled){color:var(--status-warn)}
+.range-pair{display:flex;align-items:center;gap:6px}
+.range-pair input{width:69px}
+.config-summary{font-size:11px;color:var(--text-sub)}
+.empty{padding:36px 16px;text-align:center;color:var(--text-sub)}
+.stop-condition{display:grid;gap:9px;padding:13px 0;border-bottom:1px solid var(--card-border)}
+.stop-condition>.row{min-width:0}
+.stop-condition select{flex:1;max-width:100%}
+.stop-condition:last-child{border-bottom:0}
+.unsupported{color:var(--text-sub)}
+/* 游戏画布与预览容器 */
+.side-workbench{display:grid;gap:14px}
+.sandbox-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px}
+.canvas-wrap{position:relative;background:#eaf5ff;min-width:0}
+.game-canvas{width:100%;height:338px;display:block;touch-action:none}
+.canvas-note{padding:11px 14px;font-size:11px;color:var(--sidebar-text);border-top:1px solid var(--card-border);display:flex;gap:12px;justify-content:space-between}
+.sandbox-tabs{display:flex;gap:5px}
+.sandbox-tabs button.active{background:var(--card-header);color:var(--btn-primary)}
+.selection-bar{padding:10px;border-bottom:1px solid var(--card-border);color:var(--btn-primary);font-size:12px}
+/* 手机外壳 */
+.phone-wrap{display:flex;justify-content:center;padding:18px;background:linear-gradient(145deg,#e8f4fd,#f5faff)}
+.phone{width:292px;border:7px solid #263e53;border-radius:29px;background:var(--content-bg);padding:15px 12px 17px;box-shadow:0 8px 20px #263e5315}
+.phone-notch{width:74px;height:5px;background:#263e53;border-radius:5px;margin:0 auto 13px}
+.phone-header{text-align:center;margin-bottom:12px;font-weight:700;color:var(--btn-primary)}
+.phone .card{padding:12px;margin-bottom:10px}
+.phone .status-panel{margin-bottom:4px;grid-template-rows:repeat(3,25px)}
+.phone-summary{display:flex;justify-content:space-between;font-size:11px;border-top:1px solid var(--card-border);padding-top:9px}
+.phone-summary strong{display:block;color:var(--btn-primary);font-size:16px}
+.phone button.full{width:100%}
+.frequency{display:flex;gap:5px;margin-top:8px}
+.frequency button{flex:1;font-size:11px;padding:4px}
+.frequency .active{background:var(--btn-primary);color:white}
+.phone .stop-card{background:#fff0ef;color:var(--btn-danger);font-size:12px}
+.connection{font-size:11px;display:flex;justify-content:space-between;margin-bottom:8px;color:var(--text-sub)}
+.phone-closed{padding:30px;text-align:center;color:var(--text-sub)}
+/* 内部悬浮窗与状态展示 */
+.floating{position:absolute;bottom:19px;right:19px;width:194px;background:white;border:1px solid var(--accent-line);border-radius:10px;box-shadow:0 8px 24px #5a7a9a22;padding:11px;z-index:5}
+.floating .status-panel{grid-template-rows:repeat(3,21px)}
+.floating .row{font-size:11px}
+.minimized-panel{padding:70px 25px;text-align:center;min-height:716px;display:grid;place-content:center;gap:14px}
+.window.minimized .app-body{display:none}
+.window:not(.minimized) .minimized-panel{display:none}
+.storage-indicator{font-size:11px;color:var(--text-sub)}
+.footer{max-width:1760px;margin:0 auto;padding:0 26px 20px;display:flex;justify-content:space-between;gap:15px;font-size:11px;color:var(--text-sub)}
+.live-metrics{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.metric{padding:10px;background:var(--content-bg);border:1px solid var(--card-border);border-radius:8px;text-align:center}
+.metric strong{display:block;font-size:20px;color:var(--btn-primary)}
+.toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);padding:11px 19px;border:1px solid var(--card-border);background:white;border-radius:9px;box-shadow:0 6px 28px #1a2b3c24;z-index:20;max-width:90vw}
+.pending-list{padding-left:18px;color:var(--sidebar-text)}
+.settings-preview{height:62px;background:var(--card-header);border:1px dashed var(--accent-line);border-radius:8px;padding:9px 13px;display:flex;justify-content:space-between;align-items:center}
+.selection-active .canvas-wrap{outline:2px solid var(--btn-primary)}
+
+/* 响应式布局 */
+@media(min-width:1450px){.app-body{height:760px}
+.minimized-panel{min-height:760px}
+.game-canvas{height:360px}
+}
+@media(max-width:1100px){.workspace{grid-template-columns:minmax(0,1fr)}
+.side-workbench{grid-template-columns:1fr 1fr}
+.sandbox-head{grid-column:1/-1}
+.topbar{padding:14px 20px}
+.game-canvas{height:360px}
+.phone-wrap{padding:14px}
+}
+@media(max-width:720px){.workspace{padding:12px;gap:14px}
+.topbar{height:auto;gap:10px;padding:14px}
+.topbar h1{font-size:17px}
+.topbar .badge{display:none}
+.content{padding:16px 10px}
+.sidebar{padding-left:6px;padding-right:6px}
+.side-workbench{grid-template-columns:1fr}
+.task-header{padding:8px 6px;gap:3px}
+.task-actions{gap:1px}
+.task-actions .icon-btn{min-width:24px;width:24px}
+.task-content{padding:10px}
+.task-content .field>span:first-child{min-width:68px}
+.task-content input[type=number]{width:60px}
+.range-pair input{width:58px}
+.footer{padding:0 12px 18px}
+.app-body{height:740px}
+.field{gap:6px}
+}
+
+
+
+/* Part 2 · Remote and dashboard components. */
+.remote-info{display:grid;gap:10px}.remote-info input[type=text]{width:100%}.qr-layout{display:grid;grid-template-columns:164px minmax(0,1fr);gap:14px;align-items:center}.qr-box{min-height:164px;display:grid;place-items:center;background:white;border:1px solid var(--card-border);border-radius:8px}.qr-box svg{width:158px;height:158px;display:block}.url-text{overflow-wrap:anywhere;user-select:all;font-size:12px}.phone input[type=text]{width:100%;margin:7px 0}.phone-screen{width:100%;height:auto;display:block;border-radius:5px;margin-top:8px}.phone-message{font-size:11px;color:var(--status-err)}.dashboard-toolbar{display:flex;gap:6px}.dashboard-toolbar .active{background:var(--btn-primary);color:white}.kpi-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}.kpi{padding:12px;background:white;border:1px solid var(--card-border);border-radius:9px;min-width:0}.kpi strong{display:block;font-size:23px;color:var(--btn-primary);line-height:1.5}.kpi small{font-size:10px}.chart-canvas{display:block;width:100%;height:180px}.rank-list{display:grid;gap:11px}.rank-line{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px;align-items:center}.rank-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.rank-value{font-size:11px;color:var(--sidebar-text);white-space:nowrap}.rank-bar{grid-column:1/-1;height:6px;background:var(--card-header);border-radius:5px;overflow:hidden}.rank-bar i{height:100%;display:block;background:var(--accent-line);border-radius:5px}.rank-line.other .rank-bar i{background:var(--sidebar-text)}.log-list{height:176px;overflow:auto;font-size:11px;color:var(--sidebar-text);margin:0;padding:0;list-style:none}.log-list li{padding:5px 0;border-bottom:1px solid var(--card-border);overflow-wrap:anywhere}.dialog{border:1px solid var(--card-border);border-radius:12px;padding:0;background:var(--content-bg);color:var(--text-main);box-shadow:0 16px 80px #1a2b3c33;width:min(1000px,94vw);max-height:85vh}.dialog::backdrop{background:#1a2b3c55}.dialog .card-title{position:sticky;top:0;z-index:1}.dialog-body{padding:16px}.table-scroll{overflow:auto;max-height:52vh;border:1px solid var(--card-border);border-radius:7px;margin-top:12px}.stats-table{border-collapse:collapse;width:100%;font-size:12px;background:white;white-space:nowrap}.stats-table th,.stats-table td{padding:9px 11px;text-align:right;border-bottom:1px solid var(--card-border)}.stats-table th{background:var(--card-header);position:sticky;top:0}.stats-table th:nth-child(2),.stats-table td:nth-child(2){text-align:left;max-width:240px;overflow:hidden;text-overflow:ellipsis}.stats-search{flex:1;min-width:140px}.scatter-large{width:100%;height:min(60vh,520px);display:block;touch-action:none}.backup-buttons{display:flex;gap:8px;flex-wrap:wrap}.backup-status{font-size:11px;color:var(--text-sub)}.inline-error{color:var(--status-err);font-size:12px}.section-note{font-size:11px;color:var(--text-sub);padding:6px 12px}.mode-caption{font-size:11px;color:var(--text-sub)}@media(max-width:720px){.qr-layout{grid-template-columns:1fr}.qr-box{width:164px;justify-self:center}.kpi strong{font-size:18px}.stats-table{font-size:11px}.dialog-body{padding:10px}.dashboard-toolbar button{padding:5px 7px}.kpi{padding:9px}.rank-value{font-size:10px}}
+</style>
+</head>
+<body>
+<header class="topbar"><div class="brand"><div class="brand-mark" data-icon="gamepad"></div><div><h1>GameAutoLite</h1><span class="muted">浏览器交互体验 · 蓝天白云工作台</span></div></div><div class="row"><span class="badge">离线沙盒</span><span class="badge">阶段四 · Part 1 + 2</span></div></header>
+<main class="workspace">
+ <section class="window" id="app-window" aria-label="GameAutoLite 模拟器主窗口">
+  <div class="titlebar"><span class="row"><span data-icon="gamepad"></span>GameAutoLite <span class="muted">/ 浏览器模拟</span></span><div class="row"><span id="pin-badge" hidden>内部置顶</span><button id="minimize-btn" class="icon-btn" aria-label="最小化演示主窗口" title="仅折叠演示主窗口" data-icon="chevron-down"></button><span class="window-dots"><i></i><i></i><i></i></span></div></div>
+  <div class="app-body">
+   <aside class="sidebar"><div class="logo"><span data-icon="gamepad"></span>GameAutoLite</div>
+    <nav class="nav" role="tablist" aria-label="功能导航">
+     <button id="nav-tasks" role="tab" aria-controls="page-tasks" aria-selected="true" data-page="tasks"><span data-icon="list"></span>任务列表</button>
+     <button id="nav-stop" role="tab" aria-controls="page-stop" aria-selected="false" data-page="stop"><span data-icon="octagon"></span>停止条件</button>
+     <button id="nav-settings" role="tab" aria-controls="page-settings" aria-selected="false" data-page="settings"><span data-icon="settings"></span>全局设置</button>
+     <button id="nav-remote" role="tab" aria-controls="page-remote" aria-selected="false" data-page="remote"><span data-icon="smartphone"></span>远程监控</button>
+     <button id="nav-dashboard" role="tab" aria-controls="page-dashboard" aria-selected="false" data-page="dashboard"><span data-icon="bar-chart"></span>数据看板</button>
+    </nav>
+    <div class="sidebar-bottom"><div id="status-panel" class="status-panel" role="status" aria-label="三行引擎状态"><div class="status-row"><span data-icon="zap"></span><span class="status-text">就绪</span></div><div class="status-row"><span data-icon="mouse"></span><span class="status-text">—</span></div><div class="status-row"><span data-icon="timer"></span><span class="status-text">—</span></div></div><button id="engine-toggle" class="success"><span data-icon="play"></span>开始 (F8)</button></div>
+   </aside>
+   <div class="content" id="page-scroll">
+    <section id="page-tasks" class="page" role="tabpanel" aria-labelledby="nav-tasks"><div class="page-heading"><h2>任务列表 <small id="task-count"></small></h2><button class="primary" id="add-task"><span data-icon="circle-plus"></span>添加任务</button></div><div class="hint" style="margin-bottom:13px">绑定右侧靶场目标作为识别图，在画布内设定点击区域；所有操作仅发生在网页内。</div><div id="task-list"></div></section>
+    <section id="page-stop" class="page" role="tabpanel" aria-labelledby="nav-stop" hidden><div class="page-heading"><h2>停止条件</h2><span class="badge">两项可运行模拟</span></div><div class="card"><div class="card-title"><span data-icon="octagon"></span><label><input type="checkbox" id="stop-enabled" data-stop="enabled">启用停止条件</label></div><div class="card-body"><p class="muted">启用或不启用停止条件，仍然可以手动停止。</p><div class="stop-condition"><label><input type="checkbox" id="stop-count-enabled" data-stop="countEnabled">条件一 · 任务执行次数</label><div class="row"><span>识别到</span><select id="stop-task" data-stop="taskId" aria-label="停止条件目标任务"></select><span>执行</span><input type="number" id="stop-count" data-stop="count" min="1" max="999999" value="5" aria-label="停止执行次数"><span>次后停止</span></div><small>按本轮完整任务触发计数，单次连击完成后计为一次。</small></div><div class="stop-condition"><label><input type="checkbox" id="stop-time-enabled" data-stop="timeEnabled">条件二 · 运行时间限制</label><div class="row"><span>执行</span><input type="number" id="stop-minutes" data-stop="minutes" min="0.01" max="9999" step="0.01" value="10" aria-label="运行分钟数"><span>分钟后停止</span></div><small>覆盖随机延迟、移动、按下停留、连击间隔及冷却阶段。0.01 分钟为 0.6 秒。</small></div><div class="stop-condition unsupported"><label><input type="checkbox" disabled>条件三 · 识别到指定图片后停止</label><small>本演示暂不模拟</small></div><div class="stop-condition unsupported"><label><input type="checkbox" disabled>条件四 · 连续未匹配到目标后停止</label><small>本演示暂不模拟</small></div></div></div></section>
+    <section id="page-settings" class="page" role="tabpanel" aria-labelledby="nav-settings" hidden><div class="page-heading"><h2>全局设置</h2><span class="badge">仅作用于演示</span></div><div class="stack">
+     <div class="card"><div class="card-title"><span data-icon="search"></span><h3>扫描设置</h3></div><div class="card-body"><div class="field"><span>图像扫描间隔</span><input type="number" id="scan-interval" data-setting="scanInterval" min="0" max="10000" value="200" aria-label="图像扫描间隔"><span class="muted">ms</span></div><small>未匹配时每轮扫描至少等待 16ms；设为 0 时仍按 16ms 定时等待，实际间隔受浏览器调度影响。</small></div></div>
+     <div class="card"><div class="card-title"><span data-icon="mouse"></span><h3>鼠标速度</h3></div><div class="card-body row"><label>移动速度<select id="move-speed" data-setting="moveSpeed"><option>0.5X</option><option>0.75X</option><option selected>1.0X</option><option>1.25X</option><option>1.5X</option><option>2.0X</option></select></label><label>点击速度<select id="click-speed" data-setting="clickSpeed"><option>0.5X</option><option>0.75X</option><option selected>1.0X</option><option>1.25X</option><option>1.5X</option><option>2.0X</option></select></label><small>分别控制轨迹移动耗时，以及按下停留与连击间隔。</small></div></div>
+     <div class="card"><div class="card-title"><span data-icon="settings"></span><h3>快捷键与窗口</h3></div><div class="card-body stack"><label><input type="checkbox" id="hotkeys" data-setting="hotkeys" checked>启用 F8 快捷键启停</label><small>仅当前网页获得键盘事件时生效，选区期间禁用。</small><label><input type="checkbox" id="always-top" data-setting="alwaysTop">窗口置顶（仅演示主窗口）</label><label><input type="checkbox" id="auto-minimize" data-setting="autoMinimize">开始后自动最小化（折叠内部面板）</label></div></div>
+     <div class="card"><div class="card-title"><span data-icon="maximize-2"></span><h3>悬浮窗设置</h3></div><div class="card-body stack"><label><input type="checkbox" id="floating-enabled" data-setting="floating" checked>最小化时显示悬浮窗</label><label><input type="checkbox" id="floating-always" data-setting="alwaysFloating">始终显示悬浮窗</label><label>透明度<input type="range" id="floating-opacity" data-setting="opacity" min="30" max="100" value="100"><output id="opacity-value">100%</output></label><div class="settings-preview" id="opacity-preview"><span><span data-icon="zap"></span> GameAutoLite 悬浮窗预览</span><span class="badge">就绪</span></div></div></div>
+    </div></section>
+    <section id="page-remote" class="page" role="tabpanel" aria-labelledby="nav-remote" hidden>
+     <div class="page-heading"><h2>远程监控</h2><span class="badge">纯内存联动</span></div><div class="stack">
+      <div class="hint warning">模拟地址，仅演示编码与界面。不会启动真实 HTTP 服务，也不能连接真实电脑。</div>
+      <div class="card"><div class="card-title"><span data-icon="smartphone"></span><h3>模拟服务</h3></div><div class="card-body stack"><label><input type="checkbox" id="service-enabled">启用远程监控（模拟）</label><div class="row"><span class="badge" id="service-status">服务未启用</span><button id="reconnect-phone">重新连接手机</button></div></div></div>
+      <div class="card"><div class="card-title"><span data-icon="settings"></span><h3>连接信息</h3></div><div class="card-body remote-info"><label>模拟网卡<select id="remote-ip"><option value="192.168.1.100">局域网 · 192.168.1.100</option><option value="100.80.10.20">Tailscale · 100.80.10.20</option><option value="198.18.0.1">虚拟网卡 · 198.18.0.1</option></select></label><label>端口<input id="remote-port" type="number" min="1" max="65535" value="8080"></label><label>访问令牌<input type="text" id="remote-token" maxlength="200" autocomplete="off" spellcheck="false"></label><div class="row"><button id="reset-token">重置令牌</button><button id="copy-url"><span data-icon="copy"></span>复制链接</button></div><small>每次启用服务会生成新令牌；修改连接信息会使旧手机连接失效。</small></div></div>
+      <div class="card"><div class="card-title"><span data-icon="target"></span><h3>手机访问地址</h3></div><div class="card-body qr-layout"><div class="qr-box" id="qr-code">服务未启用</div><div class="stack"><div id="simulated-url" class="url-text">服务未启用</div><span class="inline-error" id="qr-error" role="alert"></span><small id="qr-caption">Byte 模式 · Version 2–4 · Reed–Solomon 纠错</small><span class="hint warning">模拟地址，仅演示编码与界面</span></div></div></div>
+     </div></section>
+    <section id="page-dashboard" class="page" role="tabpanel" aria-labelledby="nav-dashboard" hidden>
+     <div class="page-heading"><h2>数据看板</h2><div class="dashboard-toolbar"><button data-mode="session" class="active">本次运行</button><button data-mode="history">历史累计</button></div></div>
+     <div class="stack"><div class="kpi-grid"><div class="kpi"><span class="muted">运行时长</span><strong id="kpi-duration">00:00:00</strong><small id="kpi-runs">尚未运行</small></div><div class="kpi"><span class="muted">匹配触发</span><strong id="kpi-matches">0 次</strong><small id="kpi-frequency">频率 0 次/分</small></div><div class="kpi"><span class="muted">累计点击</span><strong id="kpi-clicks">0 次</strong><small id="kpi-ratio">连击 0 击/次</small></div><div class="kpi"><span class="muted">平均扫描耗时</span><strong id="kpi-cost">0 ms</strong><small>浏览器模拟计算耗时</small></div></div>
+      <div class="card" id="trend-card"><div class="card-title between"><h3>最近 15 分钟 · 触发趋势</h3><span class="badge">展示基线</span></div><canvas id="trend-canvas" class="chart-canvas" aria-label="最近十五分钟触发趋势"></canvas><div class="section-note">前 14 分钟为预置模拟基线，不计入 KPI；当前分钟仅累加实际任务触发。</div></div>
+      <div class="card"><div class="card-title between"><h3>任务触发排行与占比</h3><button id="all-matches" hidden>查看全部</button></div><div class="card-body rank-list" id="rank-matches"></div></div>
+      <div class="card" id="history-click-card" hidden><div class="card-title between"><h3>各任务累计点击贡献</h3><button id="all-clicks" hidden>查看全部</button></div><div class="card-body rank-list" id="rank-clicks"></div></div>
+      <div class="card"><div class="card-title between"><h3>点击分布 · 靶场逻辑坐标</h3><button id="expand-scatter" class="icon-btn" aria-label="放大点击分布" data-icon="maximize-2"></button></div><canvas id="scatter-canvas" class="chart-canvas" aria-label="点击落点散点图"></canvas><div class="section-note">绿色落点为已完成点击；散点仅展示最近 2000 个，任务统计全量保留。</div></div>
+      <div class="card"><div class="card-title between"><h3>最近 50 条流水</h3><button id="copy-logs"><span data-icon="copy"></span>复制</button></div><div class="card-body"><ol class="log-list" id="dashboard-logs"></ol></div></div>
+      <div class="card" id="backup-card" hidden><div class="card-title"><span data-icon="save"></span><h3>数据存储与备份迁移</h3></div><div class="card-body stack"><p class="muted">演示配置与统计保存在本浏览器。下载 JSON 可备份并在另一浏览器恢复；恢复仅写入本演示存储。文件必须同时包含配置和统计，恢复会替换本浏览器的演示数据。</p><div class="backup-buttons"><button id="export-backup">下载备份</button><button id="import-backup">恢复备份</button><input id="backup-file" type="file" accept=".json,application/json" hidden></div><span class="backup-status" id="stats-storage"></span></div></div>
+     </div></section>
+   </div>
+  </div>
+  <div class="minimized-panel"><span data-icon="gamepad"></span><h2>演示主窗口已最小化</h2><p class="muted">游戏靶场与手机预览继续更新。</p><button id="restore-window" class="primary">恢复窗口</button><button id="minimized-toggle" class="success">开始 / 停止</button></div>
+  <aside class="floating" id="floating-panel" aria-label="内部悬浮窗" hidden><div class="row between"><strong>GameAutoLite</strong><button id="floating-restore" class="icon-btn" data-icon="maximize-2" aria-label="恢复主窗口"></button></div><div class="status-panel" id="floating-status"></div><button id="floating-toggle" class="success" style="width:100%">开始</button></aside>
+ </section>
+ <aside class="side-workbench">
+  <div class="sandbox-head"><div><div class="section-label">INTERACTIVE SANDBOX</div><h2>演示沙盒</h2></div><div class="sandbox-tabs"><button id="show-game" class="active" aria-pressed="true">靶场</button><button id="show-phone" class="active" aria-pressed="true">手机预览</button></div></div>
+  <section class="card" id="game-preview" aria-label="模拟游戏靶场"><div class="card-title between"><span class="row"><span data-icon="gamepad"></span><strong>模拟游戏靶场</strong></span><span class="badge" id="canvas-dpr">CSS / DPR</span></div><div class="selection-bar" id="selection-bar" hidden><div class="row between"><span id="selection-message"></span><button id="cancel-selection">取消 (Esc)</button></div></div><div class="canvas-wrap"><canvas id="game-canvas" class="game-canvas" aria-label="三个可点击目标，选区时在画布内拖动"></canvas></div><div class="canvas-note"><span>固定模拟得分 · 可点击目标试玩</span><span id="canvas-coordinate">CSS 逻辑坐标</span></div><div class="card-body"><div class="live-metrics"><div class="metric"><strong id="live-duration">00:00</strong><small>本轮时长</small></div><div class="metric"><strong id="live-triggers">0</strong><small>匹配触发</small></div><div class="metric"><strong id="live-clicks">0</strong><small>模拟点击</small></div></div><p class="muted" style="font-size:11px;margin-top:9px" id="action-caption">等待启动 · 所有鼠标动作仅在此画布内绘制</p></div></section>
+  <section class="card" id="phone-preview" aria-label="手机监控预览"><div class="card-title between"><span class="row"><span data-icon="smartphone"></span><strong>手机监控预览</strong></span><span class="badge">内存同步</span></div><div class="phone-wrap"><div class="phone"><div class="phone-notch"></div><div class="phone-header">GameAutoLite <small>Remote</small></div><div class="connection"><span id="phone-connection">服务未启用</span><span id="phone-updated">等待连接</span></div>
+   <div class="card" id="token-card"><strong>输入访问令牌</strong><input id="token-input" type="text" autocomplete="off" placeholder="从左侧连接信息获取令牌" aria-label="手机访问令牌"><div class="row"><button id="submit-token">连接</button><button id="use-current-token">填入当前令牌</button></div><div id="token-message" class="phone-message">先启用模拟服务。</div></div>
+   <div class="card"><div id="phone-status" class="status-panel"></div><div class="phone-summary"><span>运行时长<strong id="phone-duration">00:00:00</strong></span><span>匹配触发<strong id="phone-triggers">0</strong></span></div></div><div class="card stop-card" id="stop-card" hidden><span id="stop-icon"></span> <span id="stop-text"></span></div><button class="success full" id="phone-toggle" disabled>开始</button><div class="card" style="margin-top:10px"><div class="muted" style="font-size:11px">刷新频率</div><div class="frequency"><button data-frequency="1000">1秒</button><button class="active" data-frequency="2000">2秒</button><button data-frequency="5000">5秒</button></div></div><div class="card"><div class="row between"><button id="phone-screen-btn" disabled><span data-icon="camera"></span>查看屏幕</button><button id="disconnect-phone" disabled>断开</button></div><img id="phone-screen" class="phone-screen" alt="当前游戏靶场画布快照" hidden><small id="screen-time"></small></div><small>模拟地址，仅演示编码与界面<br>状态、鉴权和刷新均在当前网页内模拟</small></div></div></section>
+ </aside>
+</main>
+<footer class="footer"><span>仅模拟网页内行为 · F8 仅在当前网页生效</span><span id="storage-indicator" class="storage-indicator">配置存储初始化中</span></footer>
+<div class="toast" id="toast" role="status" hidden></div>
+<dialog class="dialog" id="stats-dialog" aria-labelledby="stats-dialog-title"><div class="card-title between"><h2 id="stats-dialog-title">全量任务统计</h2><button data-close="stats-dialog" aria-label="关闭统计明细" data-icon="x"></button></div><div class="dialog-body"><div class="row"><span class="mode-caption" id="stats-summary"></span><input type="search" class="stats-search" id="stats-search" placeholder="按任务名称搜索过滤" aria-label="搜索任务名称"><select id="stats-sort" aria-label="统计排序"><option value="matches">触发次数</option><option value="clicks">累计点击</option><option value="score">平均精度</option><option value="ratio">连击率</option></select></div><div class="table-scroll"><table class="stats-table"><thead><tr><th>排名</th><th>任务名称</th><th>触发次数</th><th>触发占比</th><th>均分</th><th>累计点击</th><th>点击占比</th><th>连击率</th></tr></thead><tbody id="stats-rows"></tbody></table></div><small>搜索保留当前排序的真实全榜名次；占比分母使用全量数据。</small></div></dialog>
+<dialog class="dialog" id="scatter-dialog" aria-labelledby="scatter-dialog-title"><div class="card-title between"><h2 id="scatter-dialog-title">点击分布高清大图</h2><button data-close="scatter-dialog" aria-label="关闭点击大图" data-icon="x"></button></div><div class="dialog-body"><canvas id="scatter-large" class="scatter-large" aria-label="移动指针查看点击坐标，命中半径八个逻辑像素"></canvas><p class="muted">红色虚线十字准星 · 8 CSS px 命中半径 · 坐标基于游戏画布</p></div></dialog>
+<script>
+'use strict';
+// A · Inline icon registry and DOM helpers.
+const ICONS = {
+  "zap": "<polygon points=\"13 2 3 14 12 14 11 22 21 10 12 10 13 2\"/>",
+  "mouse": "<path d=\"M12 3a7 7 0 0 1 7 7v4a7 7 0 0 1-14 0v-4a7 7 0 0 1 7-7z\"/><path d=\"M12 6.5v4\"/>",
+  "timer": "<circle cx=\"12\" cy=\"13.5\" r=\"7\"/><path d=\"M9 2.5h6\"/><path d=\"M12 2.5v4\"/><path d=\"M12 13.5v-3.5\"/><path d=\"M12 13.5h2.2\"/>",
+  "search": "<circle cx=\"11\" cy=\"11\" r=\"6.5\"/><path d=\"M15.7 15.7 21 21\"/>",
+  "target": "<circle cx=\"12\" cy=\"12\" r=\"8.5\"/><circle cx=\"12\" cy=\"12\" r=\"4.5\"/><circle cx=\"12\" cy=\"12\" r=\"1\"/>",
+  "camera": "<path d=\"M4.5 7.5a2 2 0 0 1 2-2H9l1.5-2h4l1.5 2h2.5a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-12a2 2 0 0 1-2-2z\"/><circle cx=\"12\" cy=\"12.5\" r=\"3.5\"/>",
+  "pencil": "<path d=\"M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5z\"/>",
+  "alert-triangle": "<path d=\"M10.3 4.9 2.6 17.8a2 2 0 0 0 1.7 3h15.4a2 2 0 0 0 1.7-3L13.7 4.9a2 2 0 0 0-3.4 0z\"/><path d=\"M12 9.5v4.5\"/><path d=\"M12 17h.01\"/>",
+  "info": "<circle cx=\"12\" cy=\"12\" r=\"9\"/><path d=\"M12 11.2v5\"/><path d=\"M12 8h.01\"/>",
+  "octagon": "<polygon points=\"8 2 16 2 22 8 22 16 16 22 8 22 2 16 2 8 8 2\"/><path d=\"M8.5 12h7\"/>",
+  "gamepad": "<path d=\"M17.3 5H6.7a4 4 0 0 0-3.98 3.59C2.6 9.42 2 14.46 2 16a3 3 0 0 0 3 3c1 0 1.5-.5 2-1l1.4-1.4A2 2 0 0 1 9.8 16h4.4a2 2 0 0 1 1.4.6L17 18c.5.5 1 1 2 1a3 3 0 0 0 3-3c0-1.5-.6-6.6-.7-7.3A4 4 0 0 0 17.3 5z\"/><path d=\"M6.5 11h4\"/><path d=\"M8.5 9v4\"/><circle cx=\"14.8\" cy=\"12.3\" r=\"1\"/><circle cx=\"18.2\" cy=\"9.7\" r=\"1\"/>",
+  "list": "<path d=\"M8.5 6h12\"/><path d=\"M8.5 12h12\"/><path d=\"M8.5 18h12\"/><path d=\"M3.5 6h.01\"/><path d=\"M3.5 12h.01\"/><path d=\"M3.5 18h.01\"/>",
+  "settings": "<path stroke-width=\"1.7\" d=\"M9.80 5.04 L9.97 4.99 L10.14 4.94 L10.31 4.90 L10.48 4.86 L9.84 1.83 L10.91 1.66 L12.00 1.60 L13.09 1.66 L14.16 1.83 L13.52 4.86 L13.69 4.90 L13.86 4.94 L14.03 4.99 L14.20 5.04 L16.93 6.62 L17.06 6.74 L17.18 6.86 L17.31 6.99 L17.42 7.12 L19.73 5.04 L20.41 5.89 L21.01 6.80 L21.50 7.77 L21.89 8.79 L18.94 9.74 L18.99 9.91 L19.04 10.08 L19.09 10.25 L19.13 10.42 L19.13 13.58 L19.09 13.75 L19.04 13.92 L18.99 14.09 L18.94 14.26 L21.89 15.21 L21.50 16.23 L21.01 17.20 L20.41 18.11 L19.73 18.96 L17.42 16.88 L17.31 17.01 L17.18 17.14 L17.06 17.26 L16.93 17.38 L14.20 18.96 L14.03 19.01 L13.86 19.06 L13.69 19.10 L13.52 19.14 L14.16 22.17 L13.09 22.34 L12.00 22.40 L10.91 22.34 L9.84 22.17 L10.48 19.14 L10.31 19.10 L10.14 19.06 L9.97 19.01 L9.80 18.96 L7.07 17.38 L6.94 17.26 L6.82 17.14 L6.69 17.01 L6.58 16.88 L4.27 18.96 L3.59 18.11 L2.99 17.20 L2.50 16.23 L2.11 15.21 L5.06 14.26 L5.01 14.09 L4.96 13.92 L4.91 13.75 L4.87 13.58 L4.87 10.42 L4.91 10.25 L4.96 10.08 L5.01 9.91 L5.06 9.74 L2.11 8.79 L2.50 7.77 L2.99 6.80 L3.59 5.89 L4.27 5.04 L6.58 7.12 L6.69 6.99 L6.82 6.86 L6.94 6.74 L7.07 6.62 Z\"/><circle cx=\"12\" cy=\"12\" r=\"3.8\" stroke-width=\"1.7\"/>",
+  "smartphone": "<rect x=\"6.5\" y=\"2\" width=\"11\" height=\"20\" rx=\"2.5\"/><path d=\"M10.5 18.5h3\"/>",
+  "play": "<path d=\"M7.5 4.8 18.7 12 7.5 19.2z\"/>",
+  "stop": "<rect x=\"5.5\" y=\"5.5\" width=\"13\" height=\"13\" rx=\"2\"/>",
+  "chevron-down": "<path d=\"m6 9.5 6 6 6-6\"/>",
+  "chevron-right": "<path d=\"m9.5 6 6 6-6 6\"/>",
+  "arrow-up": "<path d=\"m6 12 6-6 6 6\"/><path d=\"M12 18V6\"/>",
+  "arrow-down": "<path d=\"M12 6v12\"/><path d=\"m6 12 6 6 6-6\"/>",
+  "x": "<path d=\"M18 6 6 18\"/><path d=\"M6 6l12 12\"/>",
+  "image": "<rect x=\"3.5\" y=\"4\" width=\"17\" height=\"16\" rx=\"2\"/><circle cx=\"8.7\" cy=\"9.7\" r=\"1.5\"/><path d=\"M20.5 14.5 16 10.5 8 18\"/>",
+  "folder": "<path d=\"M4.5 6.5a2 2 0 0 1 2-2h4l2 2h5a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-11a2 2 0 0 1-2-2z\"/>",
+  "save": "<path d=\"M6.5 3.5h9.3l4.7 4.7v10.3a2 2 0 0 1-2 2H5.5a2 2 0 0 1-2-2V5.5a2 2 0 0 1 2-2z\"/><path d=\"M8.5 3.5v4h7v-4\"/><rect x=\"8\" y=\"12.5\" width=\"8\" height=\"6.5\"/>",
+  "circle-plus": "<circle cx=\"12\" cy=\"12\" r=\"9\"/><path d=\"M12 8v8\"/><path d=\"M8 12h8\"/>",
+  "hourglass": "<path d=\"M5.5 2.5h13\"/><path d=\"M5.5 21.5h13\"/><path d=\"M7 2.5v4.4a2 2 0 0 0 .6 1.4L12 12.8l4.4-4.5a2 2 0 0 0 .6-1.4V2.5\"/><path d=\"M7 21.5v-4.4a2 2 0 0 1 .6-1.4L12 11.3l4.4 4.4a2 2 0 0 1 .6 1.4v4.4\"/>",
+  "check": "<circle cx=\"12\" cy=\"12\" r=\"9\"/><path d=\"m7.8 12.3 3 3 5.4-5.6\"/>",
+  "bar-chart": "<path d=\"M12 20V10\"/><path d=\"M18 20V4\"/><path d=\"M6 20v-4\"/>",
+  "activity": "<path d=\"M22 12h-4l-3 9L9 3l-3 9H2\"/>",
+  "refresh-cw": "<path d=\"M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8\"/><path d=\"M21 3v5h-5\"/><path d=\"M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16\"/><path d=\"M8 16H3v5\"/>",
+  "copy": "<rect x=\"9\" y=\"9\" width=\"13\" height=\"13\" rx=\"2\" ry=\"2\"/><path d=\"M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1\"/>",
+  "maximize-2": "<path d=\"M15 3h6v6\"/><path d=\"M9 21H3v-6\"/><path d=\"M21 3l-7 7\"/><path d=\"M3 21l7-7\"/>",
+  "crop": "<path d=\"M6 2v14a2 2 0 0 0 2 2h14\"/><path d=\"M18 22V8a2 2 0 0 0-2-2H2\"/>",
+  "rotate-ccw": "<path d=\"M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8\"/><path d=\"M3 3v5h5\"/>"
+}; // ICON_REGISTRY
+const $ = (id) => document.getElementById(id);
+const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
+const escapeHTML = (value) => String(value).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function icon(key) { return `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[key] || ICONS.info}</svg>`; }
+function hydrateIcons(root = document) { $$('[data-icon]', root).forEach(el => { el.innerHTML = icon(el.dataset.icon); }); }
+// B · Structured state, storage, forms, rendering.
+const STORAGE_KEY = 'gameautolite.demo.part1.v1';
+const STATS_KEY = 'gameautolite.demo.stats.v1';
+const PALETTE = {sub:'#7A9AB8',success:'#43A047',warn:'#FF9800',error:'#E65100',danger:'#EF5350'};
+const appState = {
+  version:1,
+  tasks:[],
+  settings:{scanInterval:200,moveSpeed:1,clickSpeed:1,hotkeys:true,alwaysTop:false,autoMinimize:false,floating:true,alwaysFloating:false,opacity:100},
+  stop:{enabled:false,countEnabled:false,taskId:'',count:5,timeEnabled:false,minutes:10},
+  engine:{running:false,generation:0,sessionId:null,phase:'idle',detail:{},startedAt:0,elapsedMs:0,runClicks:0,runTriggers:0,taskCounts:{},cursorIndex:0,taskId:null,deadline:Infinity,stopReason:null,action:'idle',eventSequence:0},
+  game:{targets:[
+    {id:'reward',name:'领取奖励',score:98.2,icon:'folder',rect:{x:.08,y:.27,w:.38,h:.23}},
+    {id:'dungeon',name:'日常副本',score:95.4,icon:'gamepad',rect:{x:.55,y:.27,w:.37,h:.23}},
+    {id:'confirm',name:'确认弹窗',score:96.8,icon:'check',rect:{x:.26,y:.63,w:.48,h:.22}}
+  ],pointer:{x:.5,y:.15,down:false},trace:[],motion:null,ripples:[],highlights:{},manualHits:0,lastAction:null},
+  ui:{page:'tasks',minimized:false,showGame:true,showPhone:true,selection:null,feedback:{},toast:null},
+  remote:{enabled:false,phase:'off',session:0,connectedAt:0,ip:'192.168.1.100',port:8080,token:'',url:'',qr:null,qrError:''},
+  phone:{generation:0,frequency:2000,polls:0,lastUpdated:0,snapshot:null,auth:'idle',token:'',serviceSession:0,message:'先启用模拟服务。',screen:null},
+  storage:{mode:'persistent',memory:null,lastError:''},
+  stats:{mode:'session',session:null,history:null,trendBaseline:{},trendBuckets:{},dialogSort:'matches',query:'',hover:null,storage:{mode:'persistent',memory:null,lastError:''}}
+};
+// Resource handles are not a second domain model. Each owner cancels only its own work.
+const lifecycle = {engine:{timers:new Set(),frames:new Set()},service:{timers:new Set()},phone:{timers:new Set()},ui:new Map(),backup:{generation:0},canvas:{frame:0,observer:null,dprQuery:null,dprListener:null},dashboard:{observer:null,dpr:0,bound:false}};
+const clamp = (value,low,high) => Math.max(low,Math.min(high,value));
+function numeric(value,fallback,low,high) { const n=Number(value); return value==='' || typeof value==='boolean' || !Number.isFinite(n) ? fallback : clamp(n,low,high); }
+function uid() { return 'task-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,9); }
+function targetById(id) { return appState.game.targets.find(t => t.id===id); }
+function taskById(id) { return appState.tasks.find(t => t.id===id); }
+function newTask(name,targetId='') {
+  return {id:uid(),name,enabled:true,collapsed:false,targetId,threshold:90,roiEnabled:false,roi:null,region:targetId ? {...targetById(targetId).rect} : null,clickOnMatch:false,clicks:1,delayMin:200,delayMax:500,cooldownMin:400,cooldownMax:800};
+}
+function validRect(r) { return !!r && ['x','y','w','h'].every(k => typeof r[k]==='number' && Number.isFinite(r[k])) && r.x>=0 && r.y>=0 && r.w>0 && r.h>0 && r.x+r.w<=1.00001 && r.y+r.h<=1.00001; }
+function safeRect(r) { return validRect(r) ? {x:r.x,y:r.y,w:r.w,h:r.h} : null; }
+function configSnapshot() { return {version:1,tasks:appState.tasks,settings:appState.settings,stop:appState.stop}; }
+function renderStorage() { $('storage-indicator').textContent=appState.storage.mode==='memory' ? '配置仅保存在内存（存储不可用或写入失败）' : '配置自动保存在本浏览器'; }
+function useMemory(error) { appState.storage.mode='memory'; appState.storage.lastError=String(error && error.name || error || 'StorageError'); renderStorage(); }
+function persistConfig() {
+  try {
+    const raw=JSON.stringify(configSnapshot()); appState.storage.memory=raw;
+    if(appState.storage.mode!=='memory') { try { window.localStorage.setItem(STORAGE_KEY,raw); } catch(error) { useMemory(error); } }
+  } catch(error) { useMemory(error); }
+  renderStorage();
+}
+function loadConfig(rawOverride,apply=true) {
+  let raw=rawOverride===undefined?null:rawOverride;
+  if(rawOverride===undefined){try { raw=window.localStorage.getItem(STORAGE_KEY); appState.storage.memory=raw; } catch(error) { useMemory(error); raw=appState.storage.memory; }}
+  let config=null;
+  try { config=raw ? JSON.parse(raw) : null; } catch(error) { appState.storage.lastError='InvalidJSON'; }
+  const settings={...appState.settings},stop={...appState.stop};
+  if(!config || config.version!==1 || !Array.isArray(config.tasks)) {
+    const tasks=[newTask('任务1','reward'),newTask('任务2','dungeon'),newTask('任务3','confirm')];
+    stop.taskId=tasks[0].id;const prepared={tasks,settings,stop};
+    if(apply){Object.assign(appState,prepared);renderStorage();}return prepared;
+  }
+  const used=new Set();
+  const tasks=config.tasks.filter(t => t && typeof t==='object' && !Array.isArray(t)).map(rawTask => {
+    const task=newTask(typeof rawTask.name==='string' ? rawTask.name : '');
+    if(typeof rawTask.id==='string' && /^task-[a-zA-Z0-9-]+$/.test(rawTask.id) && !used.has(rawTask.id)) task.id=rawTask.id;
+    used.add(task.id);
+    ['enabled','collapsed','roiEnabled','clickOnMatch'].forEach(k => { if(typeof rawTask[k]==='boolean') task[k]=rawTask[k]; });
+    task.targetId=targetById(rawTask.targetId) ? rawTask.targetId : '';
+    task.threshold=Math.round(numeric(rawTask.threshold,90,50,99));
+    task.clicks=Math.round(numeric(rawTask.clicks,1,1,9999));
+    ['delayMin','delayMax','cooldownMin','cooldownMax'].forEach(k => task[k]=Math.round(numeric(rawTask[k],task[k],0,k.startsWith('delay')?9999:999999)));
+    task.delayMax=Math.max(task.delayMin,task.delayMax); task.cooldownMax=Math.max(task.cooldownMin,task.cooldownMax);
+    task.roi=safeRect(rawTask.roi); task.region=safeRect(rawTask.region); return task;
+  });
+  const rawSettings=config.settings && typeof config.settings==='object' ? config.settings : {};
+  ['hotkeys','alwaysTop','autoMinimize','floating','alwaysFloating'].forEach(k => { if(typeof rawSettings[k]==='boolean') settings[k]=rawSettings[k]; });
+  // Match the desktop conflict rule: always-visible wins over minimized-only.
+  if(settings.alwaysFloating) settings.floating=false;
+  settings.scanInterval=Math.round(numeric(rawSettings.scanInterval,200,0,10000));
+  settings.opacity=Math.round(numeric(rawSettings.opacity,100,30,100));
+  ['moveSpeed','clickSpeed'].forEach(k => { if([.5,.75,1,1.25,1.5,2].includes(rawSettings[k])) settings[k]=rawSettings[k]; });
+  const rawStop=config.stop && typeof config.stop==='object' ? config.stop : {};
+  ['enabled','countEnabled','timeEnabled'].forEach(k => { if(typeof rawStop[k]==='boolean') stop[k]=rawStop[k]; });
+  stop.count=Math.round(numeric(rawStop.count,5,1,999999));stop.minutes=numeric(rawStop.minutes,10,.01,9999);
+  stop.taskId=tasks.some(task=>task.id===rawStop.taskId) ? rawStop.taskId : '';
+  if(!stop.taskId) stop.countEnabled=false;
+  const prepared={tasks,settings,stop};if(apply){Object.assign(appState,prepared);renderStorage();}return prepared;
+}
+function scheduleUI(key,delay,callback) {
+  const previous=lifecycle.ui.get(key); if(previous) clearTimeout(previous.handle);
+  const ticket={handle:0};
+  ticket.handle=setTimeout(() => { if(lifecycle.ui.get(key)!==ticket) return; lifecycle.ui.delete(key); callback(); },delay);
+  lifecycle.ui.set(key,ticket); return ticket;
+}
+function cancelUI(key) { const ticket=lifecycle.ui.get(key); if(ticket) clearTimeout(ticket.handle); lifecycle.ui.delete(key); }
+function showToast(message) { appState.ui.toast=message; $('toast').textContent=message; $('toast').hidden=false; scheduleUI('toast',2600,() => { appState.ui.toast=null; $('toast').hidden=true; }); }
+function normalizeTaskName(name) { return name.trim(); }
+function nextName(base='任务') { let n=1; while(appState.tasks.some(t => normalizeTaskName(t.name)===base+n)) n++; return base+n; }
+function copiedTaskName(source) {
+  const base=normalizeTaskName(source).replace(/\(\d+\)$/,'').trim()||'任务';
+  const names=new Set(appState.tasks.map(t=>normalizeTaskName(t.name)));
+  for(let n=2;;n++){
+    const suffix='('+n+')';let stem='';
+    for(const character of base){if(stem.length+character.length>50-suffix.length)break;stem+=character;}
+    const name=normalizeTaskName(stem)+suffix;if(!names.has(name))return name;
+  }
+}
+function nameIssues() {
+  const counts=new Map(); appState.tasks.forEach(t => counts.set(normalizeTaskName(t.name),(counts.get(normalizeTaskName(t.name))||0)+1));
+  return new Set(appState.tasks.filter(t => !normalizeTaskName(t.name) || normalizeTaskName(t.name).length>50 || /[\u0000-\u001f\u007f]/.test(t.name) || counts.get(normalizeTaskName(t.name))>1).map(t => t.id));
+}
+function isConfigured(task) { return !!targetById(task.targetId) && (task.clickOnMatch || validRect(task.region)) && (!task.roiEnabled || validRect(task.roi)); }
+function regionText(r) { return validRect(r) ? [Math.round(r.x*100)+'%',Math.round(r.y*100)+'%',Math.round(r.w*100)+'% × '+Math.round(r.h*100)+'%'].join(' / ') : '未设定'; }
+function taskNumber(task,key,label,min,max) { return '<input type="number" data-field="'+key+'" value="'+task[key]+'" min="'+min+'" max="'+max+'" aria-label="'+escapeHTML(task.name+' '+label)+'">'; }
+function renderTasks() {
+  const invalid=nameIssues();
+  $('task-count').textContent='('+appState.tasks.length+')';
+  $('task-list').innerHTML=appState.tasks.length ? appState.tasks.map((t,index) => {
+    const target=targetById(t.targetId), feedback=appState.ui.feedback[t.id];
+    const options='<option value="">未绑定识别图 / 目标</option>'+appState.game.targets.map(g => '<option value="'+g.id+'" '+(g.id===t.targetId?'selected':'')+'>'+g.name+' · '+g.score+'%</option>').join('');
+    const action=(key,ico,label,disabled=false) => '<button class="icon-btn" data-action="'+key+'" aria-label="'+label+' '+escapeHTML(t.name)+'" title="'+label+'" '+(disabled?'disabled':'')+'>'+icon(ico)+'</button>';
+    return '<article class="card task-card '+(!t.enabled?'off':'')+'" data-task-id="'+t.id+'">'+
+      '<header class="task-header">'+action('collapse',t.collapsed?'chevron-right':'chevron-down','展开或折叠')+
+      '<input type="checkbox" data-field="enabled" '+(t.enabled?'checked':'')+' aria-label="启用 '+escapeHTML(t.name)+'">'+
+      '<input class="task-name '+(invalid.has(t.id)?'invalid':'')+'" data-field="name" value="'+escapeHTML(t.name)+'" maxlength="50" aria-label="任务名称" title="名称不能为空或重复">'+
+      '<div class="task-actions">'+action('up','arrow-up','上移',index===0)+action('down','arrow-down','下移',index===appState.tasks.length-1)+action('copy','copy','复制任务')+action('delete','x','删除任务')+'</div></header>'+
+      '<div class="task-content" '+(t.collapsed?'hidden':'')+'><div class="row"><div class="target-thumb">'+icon(target?target.icon:'image')+'</div><select class="task-target" data-field="targetId" aria-label="识别图与靶场目标">'+options+'</select></div>'+
+      '<div class="field"><span>匹配精确度</span><input type="range" data-field="threshold" min="50" max="99" value="'+t.threshold+'" aria-label="匹配精确度"><output class="threshold-value">'+t.threshold+'%</output></div>'+
+      '<div class="field"><label><input type="checkbox" data-field="roiEnabled" '+(t.roiEnabled?'checked':'')+'>限定识别范围</label><button data-action="roi" '+(!t.roiEnabled?'disabled':'')+'>'+icon('crop')+'框选 ROI</button><button data-action="reset-roi" '+(!t.roiEnabled?'disabled':'')+'>重置</button></div>'+
+      '<div class="config-summary">'+(t.roiEnabled?'ROI：'+regionText(t.roi):'全画布识别')+'</div>'+
+      '<div class="field"><span>点击区域</span><button data-action="region" '+(t.clickOnMatch?'disabled':'')+'>'+icon('circle-plus')+'设定</button><span class="config-summary">'+(t.clickOnMatch?'跟随识别图':regionText(t.region))+'</span></div>'+
+      '<label><input type="checkbox" data-field="clickOnMatch" '+(t.clickOnMatch?'checked':'')+'>点击区域为识别图</label><div class="divider"></div>'+
+      '<div class="field"><span>连击次数</span>'+taskNumber(t,'clicks','连击次数',1,9999)+'<span class="muted">1 = 单击 / 2 = 双击</span></div>'+
+      '<div class="field"><span>随机延迟</span><div class="range-pair">'+taskNumber(t,'delayMin','最小延迟',0,9999)+'<span>~</span>'+taskNumber(t,'delayMax','最大延迟',0,9999)+'<small>ms</small></div></div>'+
+      '<div class="field"><span>点击后冷却</span><div class="range-pair">'+taskNumber(t,'cooldownMin','最小冷却',0,999999)+'<span>~</span>'+taskNumber(t,'cooldownMax','最大冷却',0,999999)+'<small>ms</small></div></div>'+
+      '<button class="test-btn '+(feedback?(feedback.pass?'pass':'fail'):'')+'" data-action="test">'+icon(feedback?(feedback.pass?'check':'alert-triangle'):'search')+'<span>'+(feedback?escapeHTML(feedback.label):'测试识别')+'</span></button>'+
+      '<div class="config-summary">'+(isConfigured(t)?'配置完整 · '+(t.enabled?'可执行':'已停用'):'待完成目标绑定、点击区域'+(t.roiEnabled?'与 ROI':''))+'</div></div></article>';
+  }).join('') : '<div class="card empty">暂无任务<br>点击「添加任务」开始配置。</div>';
+  applyLocks();
+}
+function renderNameIssues() { const invalid=nameIssues(); $$('.task-card').forEach(el => { const field=el.querySelector('[data-field="name"]'); field.classList.toggle('invalid',invalid.has(el.dataset.taskId)); field.setAttribute('aria-invalid',String(invalid.has(el.dataset.taskId))); }); }
+function renderStop() {
+  const s=appState.stop;
+  $('stop-task').innerHTML='<option value="">'+(appState.tasks.length?'请选择任务':'无任务')+'</option>'+appState.tasks.map(t => '<option value="'+t.id+'">'+escapeHTML(t.name||'（空名称）')+'</option>').join('');
+  $$('[data-stop]').forEach(el => { const value=s[el.dataset.stop]; if(el.type==='checkbox') el.checked=value; else el.value=value; }); applyLocks();
+}
+function renderSettings() {
+  $$('[data-setting]').forEach(el => { const value=appState.settings[el.dataset.setting]; if(el.type==='checkbox') el.checked=value; else if(el.tagName==='SELECT') el.value=(Number.isInteger(value)?value.toFixed(1):value)+'X'; else el.value=value; });
+  $('floating-enabled').disabled=appState.settings.alwaysFloating;
+  $('floating-always').disabled=appState.settings.floating;
+  $('opacity-value').textContent=appState.settings.opacity+'%'; $('opacity-preview').style.opacity=appState.settings.opacity/100; renderWindow();
+}
+function applyLocks() {
+  const locked=appState.engine.running || !!appState.ui.selection;
+  $('add-task').disabled=locked;
+  $$('.task-card').forEach((el,index) => {
+    const task=taskById(el.dataset.taskId);
+    $$('input,select,button',el).forEach(c => {
+      const a=c.dataset.action;
+      c.disabled=a==='collapse' ? false : locked || (a==='up' && index===0) || (a==='down' && index===appState.tasks.length-1) || (a==='region' && task.clickOnMatch) || ((a==='roi'||a==='reset-roi') && !task.roiEnabled);
+    });
+  });
+  const s=appState.stop;
+  $$('[data-stop]').forEach(el => { const k=el.dataset.stop; el.disabled=locked || (k!=='enabled' && !s.enabled) || ((k==='taskId'||k==='count') && !s.countEnabled) || (k==='minutes' && !s.timeEnabled) || (k==='taskId' && !appState.tasks.length); });
+}
+function statusLines() {
+  const e=appState.engine,p=PALETTE,d=e.detail;
+  if(e.phase==='invalid-name') return [['alert-triangle',p.error,'名称有误'],['pencil',p.error,'请检查重复/空名称'],['timer',p.sub,'']];
+  if(e.phase==='no-tasks') return [['alert-triangle',p.error,'无可用任务'],['mouse',p.sub,'需设置图片'],['timer',p.sub,'和点击区域']];
+  if(e.phase==='disabled-tasks') return [['alert-triangle',p.error,'无启用任务'],['mouse',p.sub,'请至少勾选'],['timer',p.sub,'一个任务']];
+  if(e.phase==='stopped-count') return [['octagon',p.warn,'已自动停止'],['info',p.warn,'任务：「'+d.name+'」'],['check',p.success,'累计已执行 '+d.count+' 次']];
+  if(e.phase==='stopped-time') return [['octagon',p.warn,'已自动停止'],['info',p.warn,'挂机时长达标'],['timer',p.warn,'已达到 '+d.minutes+' 分钟']];
+  if(!e.running) return [['zap',p.sub,'就绪'],['mouse',p.sub,'—'],['timer',p.sub,'—']];
+  if(e.phase==='matched') return [['zap',p.success,'运行中'],['target',p.success,'识别: '+d.name],['timer',p.sub,'延迟 '+Math.max(0,Math.ceil((d.nextAt||0)-performance.now()))+'ms']];
+  if(e.phase==='cooldown') return [['zap',p.success,'运行中'],['mouse',p.success,'点击完成'],['timer',p.warn,'冷却 '+Math.max(0,Math.ceil((d.nextAt||0)-performance.now()))+'ms']];
+  return [['zap',p.success,'运行中'],['search',p.sub,'监测中...'],['timer',p.sub,'—']];
+}
+function renderStatusRows(id,lines) { $(id).innerHTML=lines.map(line => '<div class="status-row" style="color:'+line[1]+'" data-icon-key="'+line[0]+'">'+icon(line[0])+'<span class="status-text" title="'+escapeHTML(line[2])+'">'+escapeHTML(line[2])+'</span></div>').join(''); }
+function elapsedMs() { return appState.engine.running ? performance.now()-appState.engine.startedAt : appState.engine.elapsedMs; }
+function duration(ms,full=false) { const total=Math.max(0,Math.floor(ms/1000)),s=String(total%60).padStart(2,'0'),m=String(Math.floor(total/60)%60).padStart(2,'0'); return (full?String(Math.floor(total/3600)).padStart(2,'0')+':':'')+m+':'+s; }
+function renderWindow() {
+  const s=appState.settings,ui=appState.ui;
+  $('app-window').classList.toggle('pinned',s.alwaysTop); $('pin-badge').hidden=!s.alwaysTop;
+  $('app-window').classList.toggle('minimized',ui.minimized);
+  $('floating-panel').hidden=!(s.alwaysFloating || (s.floating && ui.minimized)); $('floating-panel').style.opacity=s.opacity/100;
+}
+function renderRuntime() {
+  const lines=statusLines(),e=appState.engine;
+  renderStatusRows('status-panel',lines); renderStatusRows('floating-status',lines);
+  ['engine-toggle','minimized-toggle','floating-toggle'].forEach(id => { const el=$(id); el.className=e.running?'danger':'success'; el.innerHTML=icon(e.running?'stop':'play')+(e.running?'停止':'开始')+(id==='engine-toggle'?' (F8)':''); el.disabled=!!appState.ui.selection; });
+  $('live-duration').textContent=duration(elapsedMs()); $('live-triggers').textContent=e.runTriggers; $('live-clicks').textContent=e.runClicks;
+  const captions={idle:'等待启动',scan:'扫描中',delay:'等待随机延迟',move:'四阶贝塞尔移动',down:'LEFTDOWN · 随机停留',up:'LEFTUP',micro:'微颤连击间隔',cooldown:'任务冷却',stopped:'已停止'};
+  $('action-caption').textContent=(captions[e.action]||'等待启动')+' · 所有鼠标动作仅在此画布内绘制'; renderWindow(); renderService();
+  if(appState.ui.page==='dashboard')renderDashboard();
+}
+function navigate(page) {
+  if(!['tasks','stop','settings','remote','dashboard'].includes(page)) return;
+  appState.ui.page=page; $$('.page').forEach(el => el.hidden=el.id!=='page-'+page); $$('[data-page]').forEach(el => el.setAttribute('aria-selected',String(el.dataset.page===page))); $('page-scroll').scrollTop=0;
+  if(page==='dashboard')renderDashboard();
+}
+function taskAction(action,id) {
+  const task=taskById(id); if(!task) return;
+  if(action==='collapse') { task.collapsed=!task.collapsed; renderTasks(); persistConfig(); return; }
+  if(appState.engine.running || appState.ui.selection) return;
+  const index=appState.tasks.indexOf(task);
+  if(action==='delete') {
+    cancelUI('test:'+id); cancelUI('highlight:'+id); delete appState.ui.feedback[id]; delete appState.game.highlights[id]; appState.tasks.splice(index,1);
+    if(appState.stop.taskId===id) {appState.stop.taskId='';appState.stop.countEnabled=false;}
+  } else if(action==='copy') {
+    const name=copiedTaskName(task.name);
+    appState.tasks.splice(index+1,0,{...JSON.parse(JSON.stringify(task)),id:uid(),name,collapsed:false});
+  } else if(action==='up' && index>0) { [appState.tasks[index-1],appState.tasks[index]]=[task,appState.tasks[index-1]];
+  } else if(action==='down' && index<appState.tasks.length-1) { [appState.tasks[index+1],appState.tasks[index]]=[task,appState.tasks[index+1]];
+  } else if(action==='roi' || action==='region') { beginSelection(id,action); return;
+  } else if(action==='reset-roi') { task.roi=null; task.roiEnabled=false;
+  } else if(action==='test') { testRecognition(id); return; }
+  renderTasks(); renderStop(); persistConfig();
+}
+function changeTask(el) {
+  const card=el.closest('[data-task-id]'),task=card && taskById(card.dataset.taskId); if(!task || appState.engine.running || appState.ui.selection) return;
+  const key=el.dataset.field;
+  if(['enabled','roiEnabled','clickOnMatch'].includes(key)) task[key]=el.checked;
+  else if(key==='name') { task.name=el.value; renderNameIssues(); renderStop(); persistConfig(); return; }
+  else if(key==='targetId') { task.targetId=targetById(el.value)?el.value:''; }
+  else { const ranges={threshold:[50,99],clicks:[1,9999],delayMin:[0,9999],delayMax:[0,9999],cooldownMin:[0,999999],cooldownMax:[0,999999]}; if(!ranges[key])return; task[key]=Math.round(numeric(el.value,task[key],...ranges[key])); el.value=task[key]; }
+  if(key==='threshold') { card.querySelector('.threshold-value').textContent=task.threshold+'%'; persistConfig(); return; }
+  ['delay','cooldown'].forEach(prefix => { if(task[prefix+'Min']>task[prefix+'Max']) { if(key===prefix+'Min') task[prefix+'Max']=task[prefix+'Min']; else task[prefix+'Min']=task[prefix+'Max']; } });
+  if(['clicks','delayMin','delayMax','cooldownMin','cooldownMax'].includes(key)) {
+    $$('input[type="number"]',card).forEach(field => field.value=task[field.dataset.field]);persistConfig();return;
+  }
+  renderTasks(); renderStop(); persistConfig();
+}
+function changeStop(el) {
+  if(appState.engine.running || appState.ui.selection) return;
+  const k=el.dataset.stop;
+  if(el.type==='checkbox') appState.stop[k]=el.checked;
+  else if(k==='taskId') appState.stop[k]=taskById(el.value)?el.value:'';
+  else appState.stop[k]=k==='count'?Math.round(numeric(el.value,5,1,999999)):numeric(el.value,10,.01,9999);
+  renderStop(); persistConfig();
+}
+function changeSetting(el) {
+  if(el.disabled) return;
+  const k=el.dataset.setting;
+  if(el.type==='checkbox') appState.settings[k]=el.checked;
+  else if(k==='moveSpeed'||k==='clickSpeed') appState.settings[k]=numeric(parseFloat(el.value),1,.5,2);
+  else appState.settings[k]=Math.round(numeric(el.value,k==='opacity'?100:200,k==='opacity'?30:0,k==='opacity'?100:10000));
+  if(k==='floating' && appState.settings.floating) appState.settings.alwaysFloating=false;
+  if(k==='alwaysFloating' && appState.settings.alwaysFloating) appState.settings.floating=false;
+  renderSettings(); persistConfig();
+}
+function draftNumericInput(el) {
+  if(el.type!=='number' || el.value==='' || !Number.isFinite(Number(el.value))) return;
+  const bounds=[Number(el.min),Number(el.max)];
+  let value=clamp(Number(el.value),bounds[0],bounds[1]);
+  if(el.dataset.field){
+    if(appState.engine.running || appState.ui.selection) return;
+    const card=el.closest('[data-task-id]'),task=card && taskById(card.dataset.taskId),key=el.dataset.field;
+    if(!task) return;task[key]=Math.round(value);
+    ['delay','cooldown'].forEach(prefix => {
+      if(task[prefix+'Min']>task[prefix+'Max']){
+        const other=key===prefix+'Min'?prefix+'Max':prefix+'Min';task[other]=task[key];
+        const paired=card.querySelector('[data-field="'+other+'"]');if(paired)paired.value=task[other];
+      }
+    });
+  }else if(el.dataset.stop){
+    if(appState.engine.running || appState.ui.selection) return;
+    appState.stop[el.dataset.stop]=el.dataset.stop==='count'?Math.round(value):value;
+  }else if(el.dataset.setting){appState.settings[el.dataset.setting]=Math.round(value);}
+  persistConfig();
+}
+// C · Canvas, recognition and logical selection.
+const gameCanvas=$('game-canvas'),gameContext=gameCanvas.getContext('2d');
+function canvasSize() {
+  const rect=gameCanvas.getBoundingClientRect(),canvas=lifecycle.canvas;
+  if(rect.width>0 && rect.height>0)canvas.size={w:rect.width,h:rect.height};
+  return canvas.size||{w:gameCanvas.width/(canvas.dpr||1),h:gameCanvas.height/(canvas.dpr||1)};
+}
+function canvasPoint(event) { const rect=gameCanvas.getBoundingClientRect(); return {x:clamp(event.clientX-rect.left,0,rect.width),y:clamp(event.clientY-rect.top,0,rect.height)}; }
+function normalizedPoint(point) { const {w,h}=canvasSize(); return {x:point.x/Math.max(1,w),y:point.y/Math.max(1,h)}; }
+function cssRect(rect) { const {w,h}=canvasSize(); return {x:rect.x*w,y:rect.y*h,w:rect.w*w,h:rect.h*h}; }
+function matchResult(task) {
+  const target=targetById(task.targetId);
+  if(!target) return {pass:false,score:0,reason:'未绑定识别图'};
+  if(task.roiEnabled) {
+    if(!validRect(task.roi)) return {pass:false,score:target.score,target,reason:'请先框选 ROI'};
+    const r=task.roi,t=target.rect;
+    if(t.x<r.x || t.y<r.y || t.x+t.w>r.x+r.w || t.y+t.h>r.y+r.h) return {pass:false,score:target.score,target,reason:'目标不在 ROI 内'};
+  }
+  return {pass:target.score>=task.threshold,score:target.score,target,reason:target.score>=task.threshold?'匹配成功':'未达标'};
+}
+function testRecognition(id) {
+  const task=taskById(id); if(!task || appState.engine.running || appState.ui.selection) return;
+  const result=matchResult(task);
+  const label=result.reason==='匹配成功'||result.reason==='未达标' ? result.score.toFixed(1)+'%' : result.reason;
+  appState.ui.feedback[id]={pass:result.pass,label};
+  if(result.target) {
+    appState.game.highlights[id]={rect:{...result.target.rect},pass:result.pass,label:result.pass ? task.name+' · '+result.score.toFixed(1)+'%' : (result.reason==='未达标'?'未达标 · 最高 '+result.score.toFixed(1)+'%':result.reason)};
+    scheduleUI('highlight:'+id,1200,() => { delete appState.game.highlights[id]; });
+  }
+  scheduleUI('test:'+id,2000,() => { delete appState.ui.feedback[id]; if(taskById(id)) renderTasks(); });
+  renderTasks();
+}
+function beginSelection(taskId,kind) {
+  const task=taskById(taskId); if(!task || appState.engine.running || appState.ui.selection || (kind==='roi' && !task.roiEnabled)) return;
+  appState.ui.showGame=true; $('game-preview').hidden=false; $('show-game').classList.add('active'); $('show-game').setAttribute('aria-pressed','true');
+  appState.ui.selection={taskId,kind,start:null,end:null,pointerId:null};
+  $('selection-message').textContent='在下方画布拖动，设定「'+task.name+'」'+(kind==='roi'?'的识别范围':'的点击区域');
+  $('selection-bar').hidden=false; $('game-preview').classList.add('selection-active');
+  applyLocks(); renderRuntime(); resizeCanvas(); $('game-canvas').scrollIntoView({behavior:'smooth',block:'center'});
+}
+function cancelSelection() {
+  const selection=appState.ui.selection;
+  if(selection && selection.pointerId!==null && gameCanvas.hasPointerCapture(selection.pointerId)) gameCanvas.releasePointerCapture(selection.pointerId);
+  appState.ui.selection=null; $('selection-bar').hidden=true; $('game-preview').classList.remove('selection-active'); applyLocks(); renderRuntime();
+}
+function finishSelection(event) {
+  const selection=appState.ui.selection; if(!selection || selection.pointerId!==event.pointerId || !selection.start) return;
+  const end=normalizedPoint(canvasPoint(event)),start=selection.start,{w,h}=canvasSize();
+  const rect={x:Math.min(start.x,end.x),y:Math.min(start.y,end.y),w:Math.abs(end.x-start.x),h:Math.abs(end.y-start.y)};
+  if(rect.w*w<8 || rect.h*h<8) { selection.start=null; selection.end=null; selection.pointerId=null; if(gameCanvas.hasPointerCapture(event.pointerId)) gameCanvas.releasePointerCapture(event.pointerId); showToast('选区至少需要 8 × 8 CSS 像素，请重新拖动。'); return; }
+  const task=taskById(selection.taskId);
+  if(task) task[selection.kind==='roi'?'roi':'region']=rect;
+  cancelSelection(); renderTasks(); persistConfig(); showToast('已保存画布内'+(selection.kind==='roi'?'识别范围':'点击区域'));
+}
+function resizeCanvas() {
+  const {w,h}=canvasSize(),dpr=window.devicePixelRatio||1;
+  gameCanvas.width=Math.round(w*dpr); gameCanvas.height=Math.round(h*dpr);
+  lifecycle.canvas.dpr=dpr;
+  gameContext.setTransform(dpr,0,0,dpr,0,0); $('canvas-dpr').textContent='DPR '+Number(dpr.toFixed(2))+' · '+Math.round(w)+' × '+Math.round(h); drawGame(performance.now());redrawCharts();
+}
+function observeDPR() {
+  const c=lifecycle.canvas;
+  if(c.dprQuery && c.dprListener) c.dprQuery.removeEventListener('change',c.dprListener);
+  c.dprQuery=window.matchMedia('(resolution: '+(window.devicePixelRatio||1)+'dppx)');
+  c.dprListener=() => { resizeCanvas(); observeDPR(); }; c.dprQuery.addEventListener('change',c.dprListener);
+}
+function roundedRect(x,y,w,h,r=8) { gameContext.beginPath(); gameContext.roundRect(x,y,w,h,r); }
+function drawCloud(x,y,scale) {
+  const c=gameContext; c.save(); c.translate(x,y); c.scale(scale,scale); c.fillStyle='#FFFFFF'; c.globalAlpha=.7;
+  c.beginPath(); c.arc(0,0,15,0,Math.PI*2); c.arc(19,-8,22,0,Math.PI*2); c.arc(41,0,15,0,Math.PI*2); c.rect(-1,0,43,15); c.fill(); c.restore();
+}
+function drawTargetGlyph(key,x,y,color) {
+  const c=gameContext;c.save();c.translate(x-10,y-10);c.strokeStyle=color;c.lineWidth=1.6;c.lineCap='round';c.lineJoin='round';
+  if(key==='folder'){c.strokeRect(2,5,17,13);c.beginPath();c.moveTo(2,5);c.lineTo(2,2);c.lineTo(9,2);c.lineTo(12,5);c.stroke();}
+  else if(key==='check'){c.beginPath();c.arc(10,10,9,0,Math.PI*2);c.moveTo(5,10);c.lineTo(9,14);c.lineTo(15,6);c.stroke();}
+  else {c.beginPath();c.roundRect(0,4,21,14,5);c.moveTo(4,11);c.lineTo(10,11);c.moveTo(7,8);c.lineTo(7,14);c.stroke();c.beginPath();c.arc(16,9,1,0,Math.PI*2);c.arc(18,13,1,0,Math.PI*2);c.stroke();} c.restore();
+}
+function drawGame(now) {
+  const {w,h}=canvasSize(); if(w<=0 || h<=0) return;
+  const c=gameContext,g=appState.game;
+  c.clearRect(0,0,w,h); const bg=c.createLinearGradient(0,0,0,h); bg.addColorStop(0,'#E8F4FD');bg.addColorStop(1,'#F5FAFF');c.fillStyle=bg;c.fillRect(0,0,w,h);
+  drawCloud(w*.07,h*.1,.75);drawCloud(w*.77,h*.08,.85);
+  c.fillStyle='#5A7A9A';c.font='600 12px "Segoe UI","Microsoft YaHei",sans-serif';c.textAlign='center';c.fillText('天空之城 / 每日任务',w*.5,h*.14);
+  c.strokeStyle='#D6E9FA';c.lineWidth=.5;
+  for(let x=16;x<w;x+=24){c.beginPath();c.moveTo(x,h*.2);c.lineTo(x,h);c.stroke();}
+  for(let y=h*.2;y<h;y+=24){c.beginPath();c.moveTo(0,y);c.lineTo(w,y);c.stroke();}
+  g.targets.forEach((target,i) => {
+    const r=cssRect(target.rect),breath=.5+.5*Math.sin(now/850+i*2);
+    c.save();c.shadowColor='#64B5F6';c.shadowBlur=5+breath*8;c.fillStyle='#FFFFFF';roundedRect(r.x,r.y,r.w,r.h,10);c.fill();c.shadowBlur=0;c.strokeStyle='#64B5F6';c.lineWidth=1+breath*.4;c.stroke();
+    drawTargetGlyph(target.icon,r.x+23,r.y+r.h*.4,'#2196F3');c.textAlign='left';c.font='600 13px "Segoe UI","Microsoft YaHei",sans-serif';c.fillStyle='#1A2B3C';c.fillText(target.name,r.x+42,r.y+r.h*.45,Math.max(10,r.w-48));
+    c.font='11px "Segoe UI","Microsoft YaHei",sans-serif';c.fillStyle='#7A9AB8';c.fillText('模拟匹配 '+target.score.toFixed(1)+'%',r.x+14,r.y+r.h*.78,Math.max(10,r.w-22));c.restore();
+  });
+  if(g.trace.length>1){c.beginPath();g.trace.forEach((p,i) => { const x=p.x*w,y=p.y*h;if(i===0)c.moveTo(x,y);else c.lineTo(x,y); });c.lineWidth=2;c.strokeStyle='#2196F3';c.globalAlpha=.65;c.stroke();c.globalAlpha=1;}
+  const selection=appState.ui.selection;
+  if(selection){
+    const task=taskById(selection.taskId),previous=task && task[selection.kind==='roi'?'roi':'region'];
+    if(validRect(previous)) drawRegion(previous,'#7A9AB8','原选区',true);
+    if(selection.start && selection.end){ const a=selection.start,b=selection.end; drawRegion({x:Math.min(a.x,b.x),y:Math.min(a.y,b.y),w:Math.abs(a.x-b.x),h:Math.abs(a.y-b.y)},'#2196F3',selection.kind==='roi'?'识别范围':'点击区域',true); }
+    c.fillStyle='#2196F3';c.font='12px "Segoe UI","Microsoft YaHei",sans-serif';c.textAlign='center';c.fillText('在画布内拖动设定区域 · Esc 取消',w/2,h-10);
+  }
+  Object.values(g.highlights).forEach(item => drawRegion(item.rect,item.pass?'#43A047':'#FF9800',item.label,!item.pass));
+  g.ripples=g.ripples.filter(r => now-r.at<700);
+  g.ripples.forEach(r => { const age=(now-r.at)/700;c.beginPath();c.arc(r.x*w,r.y*h,5+age*26,0,Math.PI*2);c.strokeStyle=r.manual?'#FF9800':'#43A047';c.globalAlpha=1-age;c.lineWidth=2;c.stroke();c.globalAlpha=1; });
+  if(appState.engine.running || g.trace.length){
+    c.save();c.translate(g.pointer.x*w,g.pointer.y*h);c.fillStyle=g.pointer.down?'#43A047':'#1A2B3C';c.strokeStyle='white';c.lineWidth=1.5;c.beginPath();c.moveTo(0,0);c.lineTo(0,18);c.lineTo(5,13);c.lineTo(10,23);c.lineTo(14,21);c.lineTo(9,11);c.lineTo(16,11);c.closePath();c.fill();c.stroke();c.restore();
+  }
+}
+function drawRegion(rect,color,label,dashed=false) {
+  const c=gameContext,r=cssRect(rect),{w,h}=canvasSize();c.save();c.setLineDash(dashed?[6,4]:[]);c.lineWidth=2;c.strokeStyle=color;c.strokeRect(r.x,r.y,r.w,r.h);c.setLineDash([]);c.fillStyle=color;c.globalAlpha=.08;c.fillRect(r.x,r.y,r.w,r.h);c.globalAlpha=1;
+  c.font='11px "Segoe UI","Microsoft YaHei",sans-serif';c.textAlign='left'; const labelWidth=Math.min(w-12,c.measureText(label).width+12),left=clamp(r.x,6,Math.max(6,w-labelWidth-6)),top=r.y>25?r.y-23:Math.min(h-24,r.y+r.h+3);
+  c.fillRect(left,top,labelWidth,21);c.fillStyle='white';c.fillText(label,left+6,top+14,labelWidth-12);c.restore();
+}
+function canvasLoop(now) {
+  checkChartDPR();
+  // Some browser emulation / display moves change DPR without resize or media-query events.
+  if(lifecycle.canvas.dpr!==(window.devicePixelRatio||1)){resizeCanvas();observeDPR();}
+  else drawGame(now);
+  lifecycle.canvas.frame=requestAnimationFrame(canvasLoop);
+}
+function initializeCanvas() {
+  lifecycle.canvas.observer=new ResizeObserver(resizeCanvas); lifecycle.canvas.observer.observe(gameCanvas); window.addEventListener('resize',resizeCanvas); observeDPR(); resizeCanvas(); lifecycle.canvas.frame=requestAnimationFrame(canvasLoop);
+  if(lifecycle.canvas.bound) return;
+  lifecycle.canvas.bound=true;
+  gameCanvas.addEventListener('pointerdown',event => {
+    if(event.button!==0) return;
+    const point=canvasPoint(event),normalized=normalizedPoint(point),selection=appState.ui.selection;
+    if(selection){event.preventDefault();selection.start=normalized;selection.end=normalized;selection.pointerId=event.pointerId;gameCanvas.setPointerCapture(event.pointerId);return;}
+    if(appState.engine.running) return;
+    const target=appState.game.targets.find(t => normalized.x>=t.rect.x && normalized.x<=t.rect.x+t.rect.w && normalized.y>=t.rect.y && normalized.y<=t.rect.y+t.rect.h);
+    if(target){appState.game.manualHits++;appState.game.ripples.push({...normalized,at:performance.now(),manual:true});showToast('试玩：'+target.name+'（不计入引擎触发次数）');}
+  });
+  gameCanvas.addEventListener('pointermove',event => { const point=canvasPoint(event); $('canvas-coordinate').textContent=Math.round(point.x)+', '+Math.round(point.y)+' CSS px'; const s=appState.ui.selection;if(s && s.pointerId===event.pointerId) s.end=normalizedPoint(point); });
+  gameCanvas.addEventListener('pointerup',finishSelection);
+  gameCanvas.addEventListener('pointercancel',() => { if(appState.ui.selection) cancelSelection(); });
+  gameCanvas.addEventListener('lostpointercapture',() => { const s=appState.ui.selection;if(s){s.start=null;s.end=null;s.pointerId=null;} });
+  gameCanvas.addEventListener('pointerleave',() => $('canvas-coordinate').textContent='CSS 逻辑坐标');
+}
+// D · Engine generation, service and phone lifecycles.
+function randomBetween(min,max) { return min+Math.random()*(max-min); }
+function clearOwner(owner) {
+  const resources=lifecycle[owner]; resources.timers.forEach(clearTimeout); resources.timers.clear();
+  if(resources.frames){resources.frames.forEach(cancelAnimationFrame);resources.frames.clear();}
+}
+function engineIsCurrent(generation) {
+  const engine=appState.engine;
+  if(!engine.running || generation!==engine.generation) return false;
+  if(performance.now()>=engine.deadline){stopEngine({type:'time',minutes:appState.stop.minutes});return false;}
+  return true;
+}
+function engineLater(generation,delay,callback) {
+  if(!engineIsCurrent(generation)) return null;
+  const handle=setTimeout(() => { lifecycle.engine.timers.delete(handle); if(engineIsCurrent(generation)) callback(); },Math.max(0,delay));
+  lifecycle.engine.timers.add(handle);return handle;
+}
+function engineFrame(generation,callback) {
+  if(!engineIsCurrent(generation)) return null;
+  const handle=requestAnimationFrame(now => {lifecycle.engine.frames.delete(handle);if(engineIsCurrent(generation)) callback(now);});
+  lifecycle.engine.frames.add(handle);return handle;
+}
+function getRuntimeSnapshot() {
+  const e=appState.engine;
+  return {running:e.running,generation:e.generation,sessionId:e.sessionId,phase:e.phase,action:e.action,lines:statusLines().map(([iconKey,color,text]) => ({iconKey,color,text})),elapsedMs:elapsedMs(),triggers:e.runTriggers,clicks:e.runClicks,taskCounts:{...e.taskCounts},stop_reason:e.stopReason?.text||'',stopReason:e.stopReason ? {...e.stopReason} : null};
+}
+function emitEngineEvent(type,extra={}) {
+  appState.engine.eventSequence++;
+  // sessionId is a statistics identity; generation only cancels asynchronous work.
+  document.dispatchEvent(new CustomEvent('demo:engine-event',{detail:{type,sessionId:appState.engine.sessionId,sequence:appState.engine.eventSequence,at:Date.now(),...extra,snapshot:getRuntimeSnapshot()}}));
+}
+function startEngine() {
+  const e=appState.engine;
+  if(e.running) return false;
+  commitActiveInput();
+  if(appState.ui.selection){showToast('请先完成或取消画布选区。');return false;}
+  e.stopReason=null;e.detail={};
+  if(nameIssues().size){e.phase='invalid-name';renderNameIssues();renderRuntime();return false;}
+  const configured=appState.tasks.filter(isConfigured);
+  if(!configured.length){e.phase='no-tasks';renderRuntime();return false;}
+  if(!configured.some(task => task.enabled)){e.phase='disabled-tasks';renderRuntime();return false;}
+  clearOwner('engine');e.generation++;e.running=true;e.phase='scan';e.action='scan';e.startedAt=performance.now();e.elapsedMs=0;e.runClicks=0;e.runTriggers=0;e.taskCounts={};e.cursorIndex=0;e.taskId=null;
+  e.sessionId='run-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,10);
+  e.deadline=appState.stop.enabled && appState.stop.timeEnabled ? e.startedAt+appState.stop.minutes*60000 : Infinity;
+  appState.game.trace=[];appState.game.motion=null;appState.game.pointer.down=false;appState.game.ripples=[];
+  if(appState.settings.autoMinimize) appState.ui.minimized=true;
+  const generation=e.generation;
+  applyLocks();renderRuntime();persistConfig();emitEngineEvent('start');
+  if(Number.isFinite(e.deadline)) engineLater(generation,Math.max(0,e.deadline-performance.now()),() => stopEngine({type:'time',minutes:appState.stop.minutes}));
+  const heartbeat=() => {renderRuntime();engineLater(generation,80,heartbeat);};
+  engineLater(generation,80,heartbeat);engineLater(generation,Math.max(16,appState.settings.scanInterval),() => scanNext(generation));return true;
+}
+function stopEngine(reason=null) {
+  const e=appState.engine;
+  if(!e.running) return false;
+  e.elapsedMs=performance.now()-e.startedAt;e.running=false;e.generation++;clearOwner('engine');e.deadline=Infinity;e.action='stopped';e.taskId=null;
+  appState.game.pointer.down=false;appState.game.motion=null;
+  if(reason?.type==='count') {
+    e.phase='stopped-count';e.detail={name:reason.name,count:reason.count};e.stopReason={...reason,text:'「'+reason.name+'」已执行 '+reason.count+' 次，自动停止'};
+  } else if(reason?.type==='time') {
+    e.phase='stopped-time';e.detail={minutes:reason.minutes};e.stopReason={...reason,text:'挂机时长已达到 '+reason.minutes+' 分钟，自动停止'};
+  } else {e.phase='idle';e.detail={};e.stopReason=null;}
+  if(appState.settings.autoMinimize) appState.ui.minimized=false;
+  applyLocks();renderRuntime();emitEngineEvent('stop');
+  if(phoneAuthorized()) refreshPhone();return true;
+}
+function toggleEngine() {
+  commitActiveInput();
+  if(appState.ui.selection){showToast('选区期间暂不能启停，请先完成或按 Esc 取消。');return false;}
+  return appState.engine.running ? stopEngine() : startEngine();
+}
+function scanNext(generation) {
+  if(!engineIsCurrent(generation)) return;
+  const scanStarted=performance.now();
+  const e=appState.engine,tasks=appState.tasks.filter(task => task.enabled && isConfigured(task));
+  e.phase='scan';e.action='scan';e.detail={};
+  let task=null,result=null;
+  for(let offset=0;offset<tasks.length;offset++){
+    const index=(e.cursorIndex+offset)%tasks.length,candidate=tasks[index],match=matchResult(candidate);
+    if(match.pass){task=candidate;result=match;e.cursorIndex=(index+1)%tasks.length;break;}
+  }
+  emitEngineEvent('scan',{costMs:performance.now()-scanStarted});
+  if(!engineIsCurrent(generation)) return;
+  if(!task){renderRuntime();engineLater(generation,Math.max(16,appState.settings.scanInterval),() => scanNext(generation));return;}
+  const delay=Math.round(randomBetween(task.delayMin,task.delayMax));
+  e.phase='matched';e.action='delay';e.taskId=task.id;e.detail={name:task.name,delay,nextAt:performance.now()+delay};renderRuntime();emitEngineEvent('match',{taskId:task.id,name:task.name,score:result.score});
+  engineLater(generation,delay,() => {
+    const region=task.clickOnMatch ? result.target.rect : task.region;
+    animateMotion(generation,region,() => performClick(generation,task,region,result,0));
+  });
+}
+function quarticBezier(points,t) {
+  const u=1-t,weights=[u**4,4*u**3*t,6*u*u*t*t,4*u*t**3,t**4];
+  return points.reduce((p,point,i) => ({x:p.x+point.x*weights[i],y:p.y+point.y*weights[i]}),{x:0,y:0});
+}
+function samplePoint(region,micro=false) {
+  const {w,h}=canvasSize(),p=appState.game.pointer;
+  const marginX=Math.min(region.w*.15,4/Math.max(w,1)),marginY=Math.min(region.h*.15,4/Math.max(h,1));
+  const left=region.x+marginX,right=region.x+region.w-marginX,top=region.y+marginY,bottom=region.y+region.h-marginY;
+  return micro ? {x:clamp(p.x+randomBetween(-1.8,1.8)/Math.max(w,1),left,right),y:clamp(p.y+randomBetween(-1.8,1.8)/Math.max(h,1),top,bottom)} : {x:randomBetween(left,right),y:randomBetween(top,bottom)};
+}
+function animateMotion(generation,region,done,micro=false) {
+  if(!engineIsCurrent(generation) || !validRect(region)) return;
+  const g=appState.game,{w,h}=canvasSize(),start={x:g.pointer.x,y:g.pointer.y},end=samplePoint(region,micro),dx=(end.x-start.x)*w,dy=(end.y-start.y)*h,distance=Math.hypot(dx,dy),normal=distance>0?{x:-dy/distance,y:dx/distance}:{x:0,y:1};
+  const bend=Math.min(65,Math.max(2,distance*.25));
+  const points=[start,...[.25,.5,.75].map((f,i) => {const offset=randomBetween(-bend,bend)*(i===1?1:.65);return {x:clamp(start.x+(end.x-start.x)*f+normal.x*offset/Math.max(w,1),.005,.995),y:clamp(start.y+(end.y-start.y)*f+normal.y*offset/Math.max(h,1),.005,.995)};}),end];
+  const baseDuration=micro?randomBetween(45,85):360+Math.min(700,distance*.7),moveDuration=baseDuration/appState.settings.moveSpeed;
+  const motion={generation,points,startedAt:performance.now(),duration:moveDuration,baseDuration,micro,noisePhase:Math.random()*Math.PI*2,region:{...region}};
+  g.motion=motion;g.trace=[start];appState.engine.action=micro?'micro':'move';
+  appState.engine.detail.nextAt=0;
+  const step=now => {
+    if(g.motion!==motion) return;
+    const t=clamp((now-motion.startedAt)/motion.duration,0,1),eased=t*t*(3-2*t),point=quarticBezier(points,eased),jitter=Math.sin(t*Math.PI)*(micro?.12:.65);
+    if(t<1){point.x+=Math.sin(t*47+motion.noisePhase)*jitter/Math.max(w,1);point.y+=Math.cos(t*39+motion.noisePhase)*jitter/Math.max(h,1);}
+    g.pointer.x=point.x;g.pointer.y=point.y;g.trace.push(point);if(g.trace.length>180) g.trace.shift();
+    if(t<1) engineFrame(generation,step);
+    else {g.pointer.x=end.x;g.pointer.y=end.y;g.motion=null;done();}
+  };
+  engineFrame(generation,step);
+}
+function performClick(generation,task,region,result,index) {
+  if(!engineIsCurrent(generation)) return;
+  const completes=index+1===task.clicks,delta={matches:completes?1:0,clicks:1,totalScore:completes?numeric(result.score,0,0,100):0};
+  if(![appState.stats.session,appState.stats.history].every(scope=>addStatsTotals(statsTotals(scope),delta))){stopEngine();showToast('统计已达安全数值上限，请先备份并恢复新的统计后再运行。');return;}
+  const e=appState.engine,g=appState.game;
+  g.pointer.down=true;e.action='down';const dwell=randomBetween(45,100)/appState.settings.clickSpeed;
+  emitEngineEvent('pointerdown',{taskId:task.id,index,dwell,point:{x:g.pointer.x,y:g.pointer.y}});
+  engineLater(generation,dwell,() => {
+    g.pointer.down=false;e.action='up';e.runClicks++;
+    g.ripples.push({x:g.pointer.x,y:g.pointer.y,at:performance.now(),manual:false});
+    g.lastAction={generation,taskId:task.id,point:{x:g.pointer.x,y:g.pointer.y},dwell,at:performance.now()};
+    emitEngineEvent('click',{taskId:task.id,index,score:result.score,point:{...g.lastAction.point}});
+    if(!engineIsCurrent(generation)) return;
+    if(index+1<task.clicks){const interval=randomBetween(60,140)/appState.settings.clickSpeed;e.action='micro';engineLater(generation,interval,() => animateMotion(generation,region,() => performClick(generation,task,region,result,index+1),true));return;}
+    e.runTriggers++;e.taskCounts[task.id]=(e.taskCounts[task.id]||0)+1;
+    emitEngineEvent('task-complete',{taskId:task.id,name:task.name,score:result.score,clicks:task.clicks});
+    if(!engineIsCurrent(generation)) return;
+    const stop=appState.stop;
+    if(stop.enabled && stop.countEnabled && stop.taskId===task.id && e.taskCounts[task.id]>=stop.count){stopEngine({type:'count',name:task.name,count:e.taskCounts[task.id]});return;}
+    const cooldown=Math.round(randomBetween(task.cooldownMin,task.cooldownMax));e.phase='cooldown';e.action='cooldown';e.detail={name:task.name,cooldown,nextAt:performance.now()+cooldown};renderRuntime();
+    engineLater(generation,cooldown,() => {e.phase='scan';e.action='scan';e.detail={};renderRuntime();engineLater(generation,Math.max(16,appState.settings.scanInterval),() => scanNext(generation));});
+  });
+}
+// Part 2 · Standard QR, Byte mode, versions 2–4, level L, single RS block.
+function qrMultiply(a,b) {
+  let result=0;
+  for(let i=0;i<8;i++){if(b&1)result^=a;b>>>=1;a<<=1;if(a&0x100)a^=0x11d;}
+  return result;
+}
+function qrRemainder(data,degree) {
+  let generator=[1],root=1;
+  for(let i=0;i<degree;i++){
+    const next=new Array(generator.length+1).fill(0);
+    generator.forEach((coefficient,j) => {next[j]^=coefficient;next[j+1]^=qrMultiply(coefficient,root);});
+    generator=next;root=qrMultiply(root,2);
+  }
+  const remainder=new Array(degree).fill(0);
+  for(const byte of data){const factor=byte^remainder.shift();remainder.push(0);for(let j=0;j<degree;j++)remainder[j]^=qrMultiply(generator[j+1],factor);}
+  return remainder;
+}
+function encodeQR(text) {
+  const bytes=[...new TextEncoder().encode(text)],specs=[{version:2,data:34,ecc:10},{version:3,data:55,ecc:15},{version:4,data:80,ecc:20}];
+  const spec=specs.find(s => bytes.length<=s.data-2);
+  if(!spec)throw new RangeError('二维码容量超限：Version 2–4 Byte 模式最多支持 78 字节，请缩短令牌或地址。');
+  const bits=[],append=(value,length)=>{for(let i=length-1;i>=0;i--)bits.push((value>>>i)&1);};
+  append(4,4);append(bytes.length,8);bytes.forEach(byte=>append(byte,8));
+  append(0,Math.min(4,spec.data*8-bits.length));while(bits.length%8)bits.push(0);
+  const data=[];for(let i=0;i<bits.length;i+=8)data.push(bits.slice(i,i+8).reduce((value,bit)=>(value<<1)|bit,0));
+  for(let pad=0;data.length<spec.data;pad++)data.push(pad%2?0x11:0xec);
+  const codewords=data.concat(qrRemainder(data,spec.ecc)),size=spec.version*4+17;
+  const base=Array.from({length:size},()=>new Array(size).fill(false)),reserved=base.map(row=>row.slice());
+  const set=(x,y,dark)=>{if(x>=0 && x<size && y>=0 && y<size){base[y][x]=!!dark;reserved[y][x]=true;}};
+  for(let i=0;i<size;i++){set(6,i,i%2===0);set(i,6,i%2===0);}
+  for(const [cx,cy] of [[3,3],[size-4,3],[3,size-4]])for(let dy=-4;dy<=4;dy++)for(let dx=-4;dx<=4;dx++){const distance=Math.max(Math.abs(dx),Math.abs(dy));set(cx+dx,cy+dy,distance!==2 && distance!==4);}
+  for(let dy=-2;dy<=2;dy++)for(let dx=-2;dx<=2;dx++)set(size-7+dx,size-7+dy,Math.max(Math.abs(dx),Math.abs(dy))!==1);
+  function format(matrix,mask,mark=false){
+    const value=8|mask;let remainder=value;
+    for(let i=0;i<10;i++)remainder=(remainder<<1)^((remainder>>>9)*0x537);
+    const word=((value<<10)|remainder)^0x5412;
+    const write=(x,y,index)=>{matrix[y][x]=!!((word>>>index)&1);if(mark)reserved[y][x]=true;};
+    for(let i=0;i<=5;i++)write(8,i,i);write(8,7,6);write(8,8,7);write(7,8,8);
+    for(let i=9;i<15;i++)write(14-i,8,i);
+    for(let i=0;i<8;i++)write(size-1-i,8,i);
+    for(let i=8;i<15;i++)write(8,size-15+i,i);
+    matrix[size-8][8]=true;if(mark)reserved[size-8][8]=true;
+  }
+  format(base,0,true);let bitIndex=0;
+  for(let right=size-1;right>=1;right-=2){
+    if(right===6)right=5;
+    for(let vertical=0;vertical<size;vertical++)for(let j=0;j<2;j++){
+      const x=right-j,y=((right+1)&2)===0?size-1-vertical:vertical;
+      if(!reserved[y][x]){base[y][x]=bitIndex<codewords.length*8?!!((codewords[bitIndex>>>3]>>>(7-(bitIndex&7)))&1):false;bitIndex++;}
+    }
+  }
+  const masks=[(x,y)=>(x+y)%2===0,(x,y)=>y%2===0,(x,y)=>x%3===0,(x,y)=>(x+y)%3===0,(x,y)=>(Math.floor(y/2)+Math.floor(x/3))%2===0,(x,y)=>(x*y)%2+(x*y)%3===0,(x,y)=>((x*y)%2+(x*y)%3)%2===0,(x,y)=>((x+y)%2+(x*y)%3)%2===0];
+  function penalty(matrix){
+    let score=0,dark=0;
+    for(let y=0;y<size;y++)for(let x=0;x<size;x++){if(matrix[y][x])dark++;if(x && y && matrix[y][x]===matrix[y-1][x] && matrix[y][x]===matrix[y][x-1] && matrix[y][x]===matrix[y-1][x-1])score+=3;}
+    for(let axis=0;axis<2;axis++)for(let i=0;i<size;i++){
+      const row=Array.from({length:size},(_,j)=>axis?matrix[j][i]:matrix[i][j]);let run=1;
+      for(let j=1;j<=size;j++){if(j<size && row[j]===row[j-1])run++;else{if(run>=5)score+=3+run-5;run=1;}}
+      const text=row.map(Number).join('');for(let j=0;j<=size-11;j++){const part=text.slice(j,j+11);if(part==='10111010000'||part==='00001011101')score+=40;}
+    }
+    return score+Math.floor(Math.abs(dark*20-size*size*10)/(size*size))*10;
+  }
+  let best=null,bestScore=Infinity,bestMask=0;
+  for(let mask=0;mask<8;mask++){
+    const candidate=base.map((row,y)=>row.map((dark,x)=>!reserved[y][x] && masks[mask](x,y)?!dark:dark));format(candidate,mask);
+    const score=penalty(candidate);if(score<bestScore){best=candidate;bestScore=score;bestMask=mask;}
+  }
+  return {version:spec.version,size,mask:bestMask,modules:best,bytes:bytes.length};
+}
+function qrSVG(qr) {
+  const quiet=4,size=qr.size+quiet*2;
+  const cells=qr.modules.flatMap((row,y)=>row.flatMap((dark,x)=>dark?['<rect x="'+(x+quiet)+'" y="'+(y+quiet)+'" width="1" height="1"/>']:[])).join('');
+  return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 '+size+' '+size+'" role="img" aria-label="当前完整模拟 URL 的标准二维码" shape-rendering="crispEdges"><rect width="'+size+'" height="'+size+'" fill="white"/><g fill="#1A2B3C">'+cells+'</g></svg>';
+}
+function randomToken() {
+  const bytes=new Uint8Array(12);if(globalThis.crypto?.getRandomValues)crypto.getRandomValues(bytes);else for(let i=0;i<bytes.length;i++)bytes[i]=Math.floor(Math.random()*256);
+  return [...bytes].map(byte=>byte.toString(16).padStart(2,'0')).join('');
+}
+async function copyText(text) {
+  if(!text){showToast('当前没有可复制的内容。');return false;}
+  try{if(!navigator.clipboard?.writeText)throw new Error('Clipboard unavailable');await navigator.clipboard.writeText(text);}
+  catch(error){const input=document.createElement('textarea');input.value=text;input.style.cssText='position:fixed;left:-9999px;';document.body.append(input);input.select();const copied=document.execCommand('copy');input.remove();if(!copied){showToast('复制受浏览器限制，请手动选中内容复制。');return false;}}
+  showToast('已复制');return true;
+}
+function updateRemoteAddress() {
+  const r=appState.remote;r.url=r.enabled?'http://'+r.ip+':'+r.port+'/#tk='+encodeURIComponent(r.token):'';r.qr=null;r.qrError='';
+  $('simulated-url').textContent=r.url||'服务未启用';$('qr-code').replaceChildren();$('qr-error').textContent='';
+  if(r.enabled){try{if(!r.token)throw new Error('访问令牌不能为空。');r.qr=encodeQR(r.url);$('qr-code').innerHTML=qrSVG(r.qr);$('qr-caption').textContent='Byte 模式 · Version '+r.qr.version+' · L 级纠错 · '+r.qr.bytes+' 字节';}catch(error){r.qrError=error.message;$('qr-error').textContent=r.qrError;$('qr-code').textContent='无法生成二维码';$('qr-caption').textContent='请修正地址或令牌后重新生成';}}
+  else{$('qr-code').textContent='服务未启用';$('qr-caption').textContent='Byte 模式 · Version 2–4 · Reed–Solomon 纠错';}
+}
+function renderService() {
+  const r=appState.remote,p=appState.phone; $('service-enabled').checked=r.enabled;
+  const text={off:'服务未启用',ready:'服务已启用（模拟）'};
+  $('service-status').textContent=text[r.phase]||'服务已启用（模拟）';
+  $('phone-connection').textContent=!r.enabled?'服务未启用':p.auth==='checking'?'令牌校验中…':phoneAuthorized()?'已连接（模拟）':'等待令牌验证';
+  $('reconnect-phone').disabled=!r.enabled;
+  ['remote-ip','remote-port','remote-token','reset-token','copy-url','submit-token','use-current-token'].forEach(id=>$(id).disabled=!r.enabled);
+  $('phone-toggle').disabled=!phoneAuthorized() || !!appState.ui.selection;
+  $('phone-screen-btn').disabled=!phoneAuthorized();$('disconnect-phone').disabled=!phoneAuthorized();
+  $('token-card').hidden=phoneAuthorized();$('token-message').textContent=p.message;
+}
+function setRemoteEnabled(enabled) {
+  const r=appState.remote;r.session++;r.enabled=!!enabled;r.phase=enabled?'ready':'off';r.connectedAt=0;if(enabled)r.token=randomToken();
+  $('remote-token').value=r.token;$('remote-ip').value=r.ip;$('remote-port').value=r.port;
+  invalidatePhone(enabled?'请从连接信息获取当前访问令牌。':'先启用模拟服务。');updateRemoteAddress();renderService();
+}
+function phoneAuthorized() {const r=appState.remote,p=appState.phone;return r.enabled && p.auth==='connected' && p.serviceSession===r.session && p.token===r.token && !!r.token;}
+function invalidatePhone(message='连接已断开，请重新验证令牌。') {
+  clearOwner('service');clearOwner('phone');const p=appState.phone;p.generation++;p.auth='idle';p.token='';p.serviceSession=0;p.snapshot=null;p.lastUpdated=0;p.screen=null;p.message=message;
+  $('phone-updated').textContent='等待连接';$('stop-card').hidden=true;$('phone-screen').hidden=true;$('phone-screen').removeAttribute('src');$('screen-time').textContent='';$('phone-duration').textContent='00:00:00';$('phone-triggers').textContent='0';
+  renderStatusRows('phone-status',[['smartphone',PALETTE.sub,'未连接'],['mouse',PALETTE.sub,'—'],['timer',PALETTE.sub,'—']]);renderService();
+}
+function connectPhone(token=$('token-input').value.trim()) {
+  if(!appState.remote.enabled)return;
+  invalidatePhone('正在校验访问令牌…');const p=appState.phone,r=appState.remote,session=r.session,generation=p.generation;
+  p.auth='checking';renderService();
+  const handle=setTimeout(()=>{
+    lifecycle.service.timers.delete(handle);
+    if(!r.enabled || r.session!==session || p.generation!==generation)return;
+    if(!token || token!==r.token){p.auth='idle';p.message='令牌无效或已过期，请输入当前令牌。';renderService();return;}
+    p.token=token;p.serviceSession=session;p.auth='connected';p.message='';r.connectedAt=Date.now();renderService();restartPhonePolling();
+  },350);lifecycle.service.timers.add(handle);
+}
+function changeRemote(field,value) {
+  const r=appState.remote;if(!r.enabled)return;
+  if(field==='ip' && ['192.168.1.100','100.80.10.20','198.18.0.1'].includes(value))r.ip=value;
+  else if(field==='port')r.port=Math.round(numeric(value,8080,1,65535));
+  else if(field==='token')r.token=String(value).trim();else return;
+  r.session++;$('remote-port').value=r.port;$('remote-token').value=r.token;invalidatePhone('连接信息已变化，旧连接已失效。');updateRemoteAddress();
+}
+function refreshPhone() {
+  if(!phoneAuthorized()) return;
+  const snapshot=getRuntimeSnapshot(),phone=appState.phone;phone.snapshot=snapshot;phone.polls++;phone.lastUpdated=Date.now();
+  renderStatusRows('phone-status',snapshot.lines.map(line => [line.iconKey,line.color,line.text]));
+  $('phone-duration').textContent=duration(snapshot.elapsedMs,true);$('phone-triggers').textContent=snapshot.triggers;
+  $('phone-toggle').className=(snapshot.running?'danger':'success')+' full';$('phone-toggle').innerHTML=icon(snapshot.running?'stop':'play')+(snapshot.running?'停止':'开始');
+  $('phone-updated').textContent=new Date(phone.lastUpdated).toLocaleTimeString('zh-CN',{hour12:false});
+  $('stop-card').hidden=!snapshot.stop_reason;$('stop-icon').innerHTML=icon('octagon');$('stop-text').textContent='自动停止: '+snapshot.stop_reason;
+  renderService();
+}
+function restartPhonePolling() {
+  clearOwner('phone');appState.phone.generation++;
+  const generation=appState.phone.generation,session=appState.remote.session;
+  const poll=() => {
+    if(generation!==appState.phone.generation || session!==appState.remote.session || !phoneAuthorized())return;
+    refreshPhone();const handle=setTimeout(() => {lifecycle.phone.timers.delete(handle);poll();},appState.phone.frequency);lifecycle.phone.timers.add(handle);
+  };poll();
+}
+function capturePhoneScreen() {
+  if(!phoneAuthorized())return;
+  resizeCanvas();const data=gameCanvas.toDataURL('image/png');appState.phone.screen={data,at:Date.now(),serviceSession:appState.remote.session};$('phone-screen').src=data;$('phone-screen').hidden=false;$('screen-time').textContent='游戏画布快照 · '+new Date().toLocaleTimeString('zh-CN',{hour12:false});
+}
+function setPhoneFrequency(frequency) {
+  if(![1000,2000,5000].includes(Number(frequency)))return;
+  appState.phone.frequency=Number(frequency);$$('[data-frequency]').forEach(el => el.classList.toggle('active',Number(el.dataset.frequency)===appState.phone.frequency));if(phoneAuthorized())restartPhonePolling();
+}
+// Part 2 · Statistics scopes and independent persistence.
+function emptyStatsScope(id=null) {return {id,tasks:Object.create(null),runMs:0,scans:0,costMs:0,runs:0,points:[],logs:[],lastSequence:0,settled:true};}
+function validStatsRow(row) {
+  if(!row || typeof row!=='object' || Array.isArray(row) || !Number.isSafeInteger(row.matches) || !Number.isSafeInteger(row.clicks) || row.matches<0 || row.clicks<row.matches)return false;
+  if(typeof row.totalScore!=='number' || !Number.isFinite(row.totalScore) || row.totalScore<0 || row.totalScore>Number.MAX_SAFE_INTEGER)return false;
+  const ceiling=row.matches*100;
+  return row.matches===0?row.totalScore===0:row.totalScore<=ceiling+8*Number.EPSILON*Math.max(1,ceiling);
+}
+function addStatsTotals(total,row) {
+  const keys=['matches','clicks','totalScore'];
+  if(!keys.every(key=>row[key]<=Number.MAX_SAFE_INTEGER-total[key]))return false;
+  keys.forEach(key=>total[key]+=row[key]);return true;
+}
+function validStatsDate(at) {return typeof at==='number' && Number.isFinite(at) && at>=0 && at<=8640000000000000;}
+function logTime(at,iso=false) {
+  if(!validStatsDate(at))return '[时间无效]';
+  const date=new Date(at);return iso?date.toISOString():date.toLocaleTimeString('zh-CN',{hour12:false});
+}
+function sanitizeStatsScope(raw) {
+  const scope=emptyStatsScope(typeof raw?.id==='string'?raw.id:null);
+  if(!raw || typeof raw!=='object')return scope;
+  for(const key of ['runMs','costMs'])scope[key]=numeric(raw[key],0,0,Number.MAX_SAFE_INTEGER);
+  for(const key of ['scans','runs','lastSequence'])scope[key]=Math.floor(numeric(raw[key],0,0,Number.MAX_SAFE_INTEGER));
+  scope.settled=raw.settled!==false;
+  const total={matches:0,clicks:0,totalScore:0};
+  if(raw.tasks && typeof raw.tasks==='object' && !Array.isArray(raw.tasks))for(const [id,row] of Object.entries(raw.tasks)){
+    if(!validStatsRow(row) || !addStatsTotals(total,row))continue;
+    scope.tasks[id]={taskId:id,name:typeof row.name==='string'?row.name:id,matches:row.matches,clicks:row.clicks,totalScore:row.totalScore};
+  }
+  scope.points=Array.isArray(raw.points)?raw.points.filter(p=>p && typeof p.x==='number' && typeof p.y==='number' && Number.isFinite(p.x) && Number.isFinite(p.y) && p.x>=0 && p.x<=1 && p.y>=0 && p.y<=1 && validStatsDate(p.at)).slice(-2000).map(p=>({x:p.x,y:p.y,taskId:String(p.taskId||''),name:String(p.name||''),at:p.at})):[];
+  scope.logs=Array.isArray(raw.logs)?raw.logs.filter(log=>log && typeof log.text==='string' && validStatsDate(log.at)).slice(-50).map(log=>({at:log.at,text:log.text})):[];
+  return scope;
+}
+function statsEnvelope() {const s=appState.stats;return {version:1,history:s.history,session:s.session,trendBuckets:s.trendBuckets};}
+function persistStats() {
+  const storage=appState.stats.storage;
+  try{const raw=JSON.stringify(statsEnvelope());storage.memory=raw;if(storage.mode!=='memory'){try{window.localStorage.setItem(STATS_KEY,raw);}catch(error){storage.mode='memory';storage.lastError=error.name;}}}
+  catch(error){storage.mode='memory';storage.lastError=error.name;}
+  $('stats-storage').textContent=(storage.mode==='memory'?'统计仅保存在内存；请下载备份。':'统计已自动保存在本浏览器。')+' 配置键：'+STORAGE_KEY+'；统计键：'+STATS_KEY+'。';
+}
+function loadStats(rawOverride,apply=true) {
+  const s=apply?appState.stats:{...appState.stats};let raw=rawOverride,parsed=null;
+  if(raw===undefined){try{raw=window.localStorage.getItem(STATS_KEY);s.storage.memory=raw;}catch(error){s.storage.mode='memory';s.storage.lastError=error.name;raw=s.storage.memory;}}
+  try{parsed=raw?JSON.parse(raw):null;}catch(error){s.storage.lastError='InvalidJSON';}
+  s.history=sanitizeStatsScope(parsed?.version===1?parsed.history:null);s.session=sanitizeStatsScope(parsed?.version===1?parsed.session:null);s.trendBuckets={};
+  if(parsed?.version===1 && parsed.trendBuckets && typeof parsed.trendBuckets==='object')for(const [minute,count] of Object.entries(parsed.trendBuckets)){if(/^\d+$/.test(minute))s.trendBuckets[minute]=Math.floor(numeric(count,0,0,Number.MAX_SAFE_INTEGER));}
+  if(s.session.id && !s.session.settled){s.session.settled=true;s.history.runs++;s.session.logs.push({at:Date.now(),text:'上次网页会话已结束，保留已完成点击并恢复统计。'});s.session.logs=s.session.logs.slice(-50);}
+  const minute=Math.floor(Date.now()/60000);s.trendBaseline={};for(let i=14;i>=1;i--)s.trendBaseline[minute-i]=[3,4,3,5,4,4,3,5,4,6,4,5,3,4][14-i];
+  return {history:s.history,session:s.session,trendBuckets:s.trendBuckets,trendBaseline:s.trendBaseline};
+}
+function getTaskStats(scope,id,name) {
+  if(!Object.hasOwn(scope.tasks,id))scope.tasks[id]={taskId:id,name:name||id,matches:0,clicks:0,totalScore:0};
+  if(name)scope.tasks[id].name=name;return scope.tasks[id];
+}
+function appendStatsLog(text,at=Date.now()) {for(const scope of [appState.stats.session,appState.stats.history]){scope.logs.push({at,text});if(scope.logs.length>50)scope.logs.shift();}}
+function recordEngineStats(event) {
+  const s=appState.stats,id=event.sessionId||event.snapshot?.sessionId;
+  if(!id || !s.history)return;
+  if(event.type==='start'){
+    if(s.session.id===id)return;
+    s.session=emptyStatsScope(id);s.session.settled=false;s.session.lastSequence=event.sequence;
+    appendStatsLog('开始运行 · '+id,event.at);persistStats();renderDashboard();return;
+  }
+  const current=s.session;
+  if(current.id!==id || current.settled || event.sequence<=current.lastSequence)return;
+  current.lastSequence=event.sequence;
+  const elapsed=numeric(event.snapshot?.elapsedMs,current.runMs,0,Number.MAX_SAFE_INTEGER),delta=Math.max(0,elapsed-current.runMs);current.runMs+=delta;s.history.runMs+=delta;
+  if(event.type==='scan'){current.scans++;s.history.scans++;const cost=numeric(event.costMs,0,0,Number.MAX_SAFE_INTEGER);current.costMs+=cost;s.history.costMs+=cost;}
+  if(event.type==='click' || event.type==='task-complete'){
+    const taskId=String(event.taskId||''),name=event.name||taskById(taskId)?.name||s.history.tasks[taskId]?.name||taskId;
+    for(const scope of [current,s.history]){
+      const row=getTaskStats(scope,taskId,name);
+      if(event.type==='click'){
+        row.clicks++;
+        if(event.point && Number.isFinite(event.point.x) && Number.isFinite(event.point.y)){
+          scope.points.push({x:clamp(event.point.x,0,1),y:clamp(event.point.y,0,1),taskId,name,at:event.at});if(scope.points.length>2000)scope.points.shift();
+        }
+      }else{row.matches++;row.totalScore+=numeric(event.score,0,0,100);}
+    }
+    if(event.type==='task-complete'){const minute=Math.floor(event.at/60000);s.trendBuckets[minute]=(s.trendBuckets[minute]||0)+1;appendStatsLog(name+' · 完整触发 '+numeric(event.clicks,1,1,9999)+' 击 · '+numeric(event.score,0,0,100).toFixed(1)+'%',event.at);}
+    else appendStatsLog(name+' · 点击完成 ('+Math.round(event.point?.x*100||0)+'%, '+Math.round(event.point?.y*100||0)+'%)',event.at);
+  }
+  if(event.type==='stop'){current.settled=true;current.runs=1;s.history.runs++;appendStatsLog(event.snapshot?.stop_reason||'手动停止 · 已完成点击已保留',event.at);}
+  if(event.type!=='scan')persistStats();else scheduleUI('stats-save',800,persistStats);
+  renderDashboard();
+}
+function activeStatsScope() {return appState.stats.mode==='history'?appState.stats.history:appState.stats.session;}
+function statsRows(scope=activeStatsScope(),sort='matches') {
+  const rows=Object.values(scope?.tasks||{}).filter(row=>row.matches>0 || row.clicks>0).map(row=>({...row,score:row.matches>0?row.totalScore/row.matches:0,ratio:row.matches>0?row.clicks/row.matches:0}));
+  const keys={matches:['matches','totalScore'],clicks:['clicks','matches'],score:['score','matches','clicks'],ratio:['ratio','clicks','matches']}[sort]||['matches','totalScore'];
+  rows.sort((a,b)=>{for(const key of keys){const diff=b[key]-a[key];if(diff)return diff;}return a.taskId.localeCompare(b.taskId);});return rows;
+}
+function statsTotals(scope=activeStatsScope()) {
+  return Object.values(scope?.tasks||{}).reduce((sum,row)=>({matches:sum.matches+row.matches,clicks:sum.clicks+row.clicks,totalScore:sum.totalScore+row.totalScore}),{matches:0,clicks:0,totalScore:0});
+}
+function rankedDisplayRows(scope,metric) {
+  const rows=statsRows(scope,metric).filter(row=>row[metric]>0),total=rows.reduce((sum,row)=>sum+row[metric],0);
+  if(rows.length<=6)return {all:rows,rows,total};
+  const rest=rows.slice(5),aggregate={taskId:'aggregate',name:'其他 (共'+rest.length+'项)',matches:0,clicks:0,totalScore:0,other:true,detail:rest.map(row=>row.name+'：'+row[metric]).join('\n')};
+  rest.forEach(row=>{aggregate.matches+=row.matches;aggregate.clicks+=row.clicks;aggregate.totalScore+=row.totalScore;});
+  return {all:rows,rows:rows.slice(0,5).concat(aggregate),total};
+}
+function renderRanking(metric) {
+  const data=rankedDisplayRows(activeStatsScope(),metric),root=$('rank-'+metric),button=$('all-'+metric);button.hidden=data.all.length<=6;button.textContent='查看全部 ('+data.all.length+')';
+  root.innerHTML=data.rows.length?data.rows.map((row,index)=>{const percentage=data.total>0?row[metric]/data.total*100:0;return '<div class="rank-line '+(row.other?'other':'')+'" title="'+escapeHTML(row.detail||row.name)+'"><span class="rank-label">'+(row.other?'':(index+1)+'. ')+escapeHTML(row.name)+'</span><span class="rank-value">'+row[metric].toLocaleString()+' · '+percentage.toFixed(1)+'%</span><span class="rank-bar"><i style="width:'+percentage+'%"></i></span></div>';}).join(''):'<p class="muted">暂无'+(metric==='matches'?'任务触发':'点击')+'记录</p>';
+}
+function renderStatsDialog() {
+  const s=appState.stats,rows=statsRows(activeStatsScope(),s.dialogSort),totals=statsTotals(),query=s.query.trim().toLocaleLowerCase();
+  const visible=rows.map((row,index)=>({...row,rank:index+1})).filter(row=>row.name.toLocaleLowerCase().includes(query));
+  $('stats-summary').textContent=(s.mode==='history'?'历史累计':'本次运行')+' · 共 '+rows.length+' 项 · 当前显示 '+visible.length+' 项';
+  const percentage=(value,total)=>total>0?(value/total*100).toFixed(1)+'%':'0.0%';
+  $('stats-rows').innerHTML=visible.map(row=>'<tr data-task-id="'+escapeHTML(row.taskId)+'"><td>'+row.rank+'</td><td title="'+escapeHTML(row.name)+'">'+escapeHTML(row.name)+'</td><td>'+row.matches.toLocaleString()+'</td><td>'+percentage(row.matches,totals.matches)+'</td><td>'+row.score.toFixed(1)+'%</td><td>'+row.clicks.toLocaleString()+'</td><td>'+percentage(row.clicks,totals.clicks)+'</td><td>'+row.ratio.toFixed(2)+'</td></tr>').join('');
+}
+function openStatsDialog(sort='matches') {appState.stats.dialogSort=sort;appState.stats.query='';$('stats-search').value='';$('stats-sort').value=sort;renderStatsDialog();$('stats-dialog').showModal();}
+function renderDashboard() {
+  const s=appState.stats;if(!s.history || !s.session)return;
+  const scope=activeStatsScope(),totals=statsTotals(scope),running=appState.engine.running && s.session.id===appState.engine.sessionId;
+  const liveExtra=running?Math.max(0,elapsedMs()-s.session.runMs):0,ms=scope.runMs+liveExtra;
+  $('kpi-duration').textContent=duration(ms,true);$('kpi-runs').textContent=s.mode==='history'?'已结算 '+scope.runs+' 次'+(running?' · 当前运行中':''):running?'状态：运行中':'状态：已就绪';
+  $('kpi-matches').textContent=totals.matches.toLocaleString()+' 次';$('kpi-frequency').textContent='频率 '+(ms>0?totals.matches/(ms/60000):0).toFixed(1)+' 次/分';
+  $('kpi-clicks').textContent=totals.clicks.toLocaleString()+' 次';$('kpi-ratio').textContent='连击 '+(totals.matches>0?totals.clicks/totals.matches:0).toFixed(2)+' 击/次';$('kpi-cost').textContent=(scope.scans>0?scope.costMs/scope.scans:0).toFixed(2)+' ms';
+  $$('[data-mode]').forEach(el=>el.classList.toggle('active',el.dataset.mode===s.mode));$('trend-card').hidden=s.mode==='history';$('history-click-card').hidden=s.mode!=='history';$('backup-card').hidden=s.mode!=='history';
+  renderRanking('matches');renderRanking('clicks');$('dashboard-logs').innerHTML=scope.logs.slice().reverse().map(log=>'<li>'+logTime(log.at)+' · '+escapeHTML(log.text)+'</li>').join('')||'<li>暂无运行流水</li>';
+  if($('stats-dialog').open)renderStatsDialog();redrawCharts();
+}
+// Part 2 · DPR-aware charts, logical scatter hit-testing and backup.
+function chartContext(id) {
+  const canvas=$(id),rect=canvas.getBoundingClientRect();if(rect.width<=0 || rect.height<=0)return null;
+  const dpr=window.devicePixelRatio||1,w=Math.round(rect.width*dpr),h=Math.round(rect.height*dpr);
+  if(canvas.width!==w || canvas.height!==h){canvas.width=w;canvas.height=h;}
+  const ctx=canvas.getContext('2d');ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,rect.width,rect.height);return {canvas,ctx,w:rect.width,h:rect.height};
+}
+function drawTrend() {
+  const chart=chartContext('trend-canvas');if(!chart)return;const {ctx:c,w,h}=chart,s=appState.stats,minute=Math.floor(Date.now()/60000),left=32,top=18,right=w-15,bottom=h-27;
+  const values=Array.from({length:15},(_,i)=>{const key=minute-14+i;return (i<14?s.trendBaseline[key]||0:0)+(s.trendBuckets[key]||0);}),max=Math.max(6,...values);
+  c.font='10px "Segoe UI","Microsoft YaHei",sans-serif';c.strokeStyle='#D6E9FA';c.fillStyle='#7A9AB8';c.lineWidth=1;
+  for(let i=0;i<4;i++){const y=top+(bottom-top)*i/3;c.beginPath();c.moveTo(left,y);c.lineTo(right,y);c.stroke();c.fillText(String(Math.round(max*(1-i/3))),7,y+4);}
+  const points=values.map((value,i)=>({x:left+(right-left)*i/14,y:bottom-value/max*(bottom-top)}));
+  c.beginPath();points.forEach((p,i)=>i?c.lineTo(p.x,p.y):c.moveTo(p.x,p.y));c.lineTo(right,bottom);c.lineTo(left,bottom);c.closePath();const fill=c.createLinearGradient(0,top,0,bottom);fill.addColorStop(0,'#64B5F655');fill.addColorStop(1,'#64B5F608');c.fillStyle=fill;c.fill();
+  c.beginPath();points.forEach((p,i)=>i?c.lineTo(p.x,p.y):c.moveTo(p.x,p.y));c.strokeStyle='#2196F3';c.lineWidth=2;c.stroke();
+  points.forEach((p,i)=>{c.beginPath();c.arc(p.x,p.y,i===14?4:2.5,0,Math.PI*2);c.fillStyle=i===14?'#43A047':'#64B5F6';c.fill();});
+  c.fillStyle='#7A9AB8';c.textAlign='center';for(const i of [0,5,10,14]){const date=new Date((minute-14+i)*60000);c.fillText(String(date.getHours()).padStart(2,'0')+':'+String(date.getMinutes()).padStart(2,'0'),points[i].x,h-8);}c.textAlign='left';
+}
+function scatterPlotRect(w,h) {const game=canvasSize(),ratio=game.w>0?game.w/game.h:1.65,pad=26,availableW=Math.max(1,w-pad*2),availableH=Math.max(1,h-pad*2);let plotW=availableW,plotH=plotW/ratio;if(plotH>availableH){plotH=availableH;plotW=plotH*ratio;}return {x:(w-plotW)/2,y:(h-plotH)/2,w:plotW,h:plotH};}
+function scatterHit(point,plot,points) {
+  let hit=null,best=8;
+  for(let i=points.length-1;i>=0;i--){const p=points[i],distance=Math.hypot(point.x-(plot.x+p.x*plot.w),point.y-(plot.y+p.y*plot.h));if(distance<=best){best=distance;hit=p;}}
+  return hit;
+}
+function drawScatter(id) {
+  const chart=chartContext(id);if(!chart)return;const {ctx:c,w,h}=chart,plot=scatterPlotRect(w,h),points=activeStatsScope()?.points||[];
+  c.fillStyle='#F5FAFF';c.fillRect(0,0,w,h);c.fillStyle='#FFFFFF';c.fillRect(plot.x,plot.y,plot.w,plot.h);c.strokeStyle='#D6E9FA';c.lineWidth=1;c.strokeRect(plot.x,plot.y,plot.w,plot.h);
+  for(let i=1;i<5;i++){c.beginPath();c.moveTo(plot.x+plot.w*i/5,plot.y);c.lineTo(plot.x+plot.w*i/5,plot.y+plot.h);c.moveTo(plot.x,plot.y+plot.h*i/5);c.lineTo(plot.x+plot.w,plot.y+plot.h*i/5);c.stroke();}
+  points.forEach((p,i)=>{c.beginPath();c.arc(plot.x+p.x*plot.w,plot.y+p.y*plot.h,i===points.length-1?4:2.4,0,Math.PI*2);c.fillStyle=i===points.length-1?'#43A047':'#64B5F6';c.globalAlpha=i===points.length-1?1:.65;c.fill();});c.globalAlpha=1;
+  c.font='10px "Segoe UI","Microsoft YaHei",sans-serif';c.fillStyle='#7A9AB8';c.fillText('0,0',Math.max(0,plot.x-8),plot.y-7);
+  if(!points.length){c.textAlign='center';c.fillText('尚无已完成点击',w/2,h/2);c.textAlign='left';}
+  const hover=id==='scatter-large'?appState.stats.hover:null;
+  if(hover){
+    const x=clamp(hover.x,plot.x,plot.x+plot.w),y=clamp(hover.y,plot.y,plot.y+plot.h),hit=scatterHit({x,y},plot,points),game=canvasSize();
+    c.save();c.setLineDash([5,4]);c.strokeStyle='#EF5350';c.beginPath();c.moveTo(x,plot.y);c.lineTo(x,plot.y+plot.h);c.moveTo(plot.x,y);c.lineTo(plot.x+plot.w,y);c.stroke();c.restore();
+    const nx=hit?hit.x:(x-plot.x)/plot.w,ny=hit?hit.y:(y-plot.y)/plot.h,text=(hit?hit.name+' · ':'')+Math.round(nx*game.w)+', '+Math.round(ny*game.h)+' CSS px';
+    c.font='12px "Segoe UI","Microsoft YaHei",sans-serif';const tw=Math.min(w-12,c.measureText(text).width+16),tx=clamp(x+12,6,Math.max(6,w-tw-6)),ty=clamp(y-33,6,h-30);c.fillStyle='#1A2B3C';c.fillRect(tx,ty,tw,26);c.fillStyle='white';c.fillText(text,tx+8,ty+17,tw-16);
+    if(hit){c.beginPath();c.arc(plot.x+hit.x*plot.w,plot.y+hit.y*plot.h,7,0,Math.PI*2);c.strokeStyle='#EF5350';c.lineWidth=2;c.stroke();}
+  }
+}
+function redrawCharts() {if(!appState.stats.history)return;drawTrend();drawScatter('scatter-canvas');if($('scatter-dialog').open)drawScatter('scatter-large');}
+function checkChartDPR() {if(lifecycle.dashboard.dpr!==(window.devicePixelRatio||1)){lifecycle.dashboard.dpr=window.devicePixelRatio||1;redrawCharts();}}
+function initializeDashboard() {
+  const d=lifecycle.dashboard;d.observer?.disconnect();d.observer=new ResizeObserver(redrawCharts);['trend-canvas','scatter-canvas','scatter-large'].forEach(id=>d.observer.observe($(id)));
+  if(d.bound)return;d.bound=true;window.addEventListener('resize',redrawCharts);
+  $('scatter-large').addEventListener('pointermove',event=>{const rect=$('scatter-large').getBoundingClientRect();appState.stats.hover={x:event.clientX-rect.left,y:event.clientY-rect.top};drawScatter('scatter-large');});
+  $('scatter-large').addEventListener('pointerleave',()=>{appState.stats.hover=null;drawScatter('scatter-large');});
+}
+function exportBackup() {
+  const data={format:'GameAutoLite browser demo',version:1,exportedAt:new Date().toISOString(),config:configSnapshot(),stats:statsEnvelope()};
+  const blob=new Blob([JSON.stringify(data,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),link=document.createElement('a');link.href=url;link.download='GameAutoLite-demo-backup.json';link.click();scheduleUI('backup-url:'+url,1000,()=>URL.revokeObjectURL(url));
+}
+function prepareBackup(backup) {
+  // Validate the entire JSON before constructing a detached candidate; never repair
+  // a malformed backup by silently dropping its tasks or historical statistics.
+  const record=value=>!!value && typeof value==='object' && !Array.isArray(value);
+  const requireValue=(valid,label)=>{if(!valid)throw new Error('备份结构无效（'+label+'），未更改现有数据。');};
+  const number=(value,min=0,max=Number.MAX_SAFE_INTEGER,integer=false)=>typeof value==='number' && Number.isFinite(value) && value>=min && value<=max && (!integer || Number.isInteger(value));
+  requireValue(record(backup) && backup.format==='GameAutoLite browser demo' && backup.version===1,'格式或版本');
+  const config=backup.config,stats=backup.stats;
+  requireValue(record(config) && config.version===1 && Array.isArray(config.tasks) && record(config.settings) && record(config.stop),'配置');
+  const ids=new Set();
+  for(const task of config.tasks){
+    requireValue(record(task) && typeof task.id==='string' && /^task-[a-zA-Z0-9-]+$/.test(task.id) && !ids.has(task.id),'任务标识');ids.add(task.id);
+    requireValue(typeof task.name==='string' && typeof task.targetId==='string' && (!task.targetId || !!targetById(task.targetId)),'任务名称或目标');
+    for(const key of ['enabled','collapsed','roiEnabled','clickOnMatch'])requireValue(typeof task[key]==='boolean','任务 '+key);
+    requireValue(number(task.threshold,50,99,true) && number(task.clicks,1,9999,true),'阈值或连击次数');
+    for(const key of ['delayMin','delayMax','cooldownMin','cooldownMax'])requireValue(number(task[key],0,key.startsWith('delay')?9999:999999,true),'任务 '+key);
+    requireValue(task.delayMax>=task.delayMin && task.cooldownMax>=task.cooldownMin,'任务时间范围');
+    requireValue((task.roi===null || validRect(task.roi)) && (task.region===null || validRect(task.region)),'任务选区');
+  }
+  const settings=config.settings,stop=config.stop;
+  for(const key of ['hotkeys','alwaysTop','autoMinimize','floating','alwaysFloating'])requireValue(typeof settings[key]==='boolean','设置 '+key);
+  requireValue(number(settings.scanInterval,0,10000,true) && number(settings.opacity,30,100,true),'扫描间隔或透明度');
+  requireValue([.5,.75,1,1.25,1.5,2].includes(settings.moveSpeed) && [.5,.75,1,1.25,1.5,2].includes(settings.clickSpeed),'速度');
+  for(const key of ['enabled','countEnabled','timeEnabled'])requireValue(typeof stop[key]==='boolean','停止条件 '+key);
+  requireValue(typeof stop.taskId==='string' && (!stop.taskId || ids.has(stop.taskId)) && (!stop.countEnabled || ids.has(stop.taskId)) && number(stop.count,1,999999,true) && number(stop.minutes,.01,9999),'停止条件目标或数量');
+  requireValue(record(stats) && stats.version===1 && record(stats.trendBuckets),'统计');
+  for(const scope of [stats.history,stats.session]){
+    requireValue(record(scope) && (scope.id===null || typeof scope.id==='string') && record(scope.tasks) && typeof scope.settled==='boolean','统计范围');
+    for(const key of ['runMs','costMs','scans','runs','lastSequence'])requireValue(number(scope[key],0,Number.MAX_SAFE_INTEGER,!['runMs','costMs'].includes(key)),'统计 '+key);
+    const total={matches:0,clicks:0,totalScore:0};
+    for(const [id,row] of Object.entries(scope.tasks)){
+      requireValue(record(row) && row.taskId===id && typeof row.name==='string' && validStatsRow(row),'任务统计');
+      requireValue(addStatsTotals(total,row),'统计聚合超出安全范围');
+    }
+    requireValue(Array.isArray(scope.points) && scope.points.every(point=>record(point) && number(point.x,0,1) && number(point.y,0,1) && typeof point.taskId==='string' && typeof point.name==='string' && validStatsDate(point.at)),'点击点位');
+    requireValue(Array.isArray(scope.logs) && scope.logs.every(log=>record(log) && typeof log.text==='string' && validStatsDate(log.at)),'流水');
+  }
+  for(const [minute,count] of Object.entries(stats.trendBuckets))requireValue(/^\d+$/.test(minute) && number(count,0,Number.MAX_SAFE_INTEGER,true),'趋势节点');
+  return {config:loadConfig(JSON.stringify(config),false),stats:loadStats(JSON.stringify(stats),false)};
+}
+async function importBackup(file) {
+  if(!file)return;if(appState.engine.running || appState.ui.selection){showToast('请先停止引擎并结束选区，再恢复备份。');return;}
+  const generation=++lifecycle.backup.generation;
+  try{
+    if(file.size>16*1024*1024)throw new Error('备份大于 16MB。');const backup=JSON.parse(await file.text());
+    if(generation!==lifecycle.backup.generation)return;
+    const prepared=prepareBackup(backup);
+    if(appState.engine.running || appState.ui.selection)throw new Error('读取期间已启动引擎或进入选区，请结束后重试；未更改现有数据。');
+    if(!window.confirm('恢复此备份将替换本浏览器的演示配置及统计，共 '+backup.config.tasks.length+' 个任务。请先下载当前备份。是否继续？'))return;
+    if(generation!==lifecycle.backup.generation || appState.engine.running || appState.ui.selection)throw new Error('当前状态已变化，请重试；未更改现有数据。');
+    const previous={config:{tasks:appState.tasks,settings:appState.settings,stop:appState.stop},stats:{history:appState.stats.history,session:appState.stats.session,trendBuckets:appState.stats.trendBuckets,trendBaseline:appState.stats.trendBaseline}};
+    try{Object.assign(appState,prepared.config);Object.assign(appState.stats,prepared.stats);renderTasks();renderStop();renderSettings();renderRuntime();renderDashboard();}
+    catch(error){Object.assign(appState,previous.config);Object.assign(appState.stats,previous.stats);renderTasks();renderStop();renderSettings();renderRuntime();renderDashboard();throw error;}
+    persistConfig();persistStats();showToast('演示备份已恢复。');
+  }catch(error){if(generation===lifecycle.backup.generation)showToast('恢复失败：'+error.message);}finally{if(generation===lifecycle.backup.generation)$('backup-file').value='';}
+}
+// E · Event bindings and bootstrap.
+function commitActiveInput() {
+  const el=document.activeElement;
+  if(!el || el.disabled) return;
+  if(el.dataset.field && el.type==='number') changeTask(el);
+  else if(el.dataset.stop && el.type==='number') changeStop(el);
+  else if(el.dataset.setting && el.type==='number') changeSetting(el);
+}
+function bindEvents() {
+  $$('[data-page]').forEach(button => button.addEventListener('click',() => navigate(button.dataset.page)));
+  $('add-task').addEventListener('click',() => {if(appState.engine.running || appState.ui.selection)return;const task=newTask(nextName());appState.tasks.push(task);renderTasks();renderStop();persistConfig();});
+  $('task-list').addEventListener('click',event => {const button=event.target.closest('button[data-action]');if(button && !button.disabled)taskAction(button.dataset.action,button.closest('[data-task-id]').dataset.taskId);});
+  $('task-list').addEventListener('input',event => {if(['name','threshold'].includes(event.target.dataset.field))changeTask(event.target);else draftNumericInput(event.target);});
+  $('task-list').addEventListener('change',event => {if(event.target.dataset.field && !['name','threshold'].includes(event.target.dataset.field))changeTask(event.target);});
+  $$('[data-stop]').forEach(el => el.addEventListener('change',() => changeStop(el)));
+  $$('[data-setting]').forEach(el => el.addEventListener(el.type==='range'?'input':'change',() => changeSetting(el)));
+  $$('[data-stop],[data-setting]').filter(el => el.type==='number').forEach(el => el.addEventListener('input',() => draftNumericInput(el)));
+  ['engine-toggle','floating-toggle','minimized-toggle'].forEach(id => $(id).addEventListener('click',toggleEngine));
+  $('minimize-btn').addEventListener('click',() => {appState.ui.minimized=true;renderWindow();});
+  ['restore-window','floating-restore'].forEach(id => $(id).addEventListener('click',() => {appState.ui.minimized=false;renderWindow();}));
+  $('cancel-selection').addEventListener('click',cancelSelection);
+  $('service-enabled').addEventListener('change',event => setRemoteEnabled(event.target.checked));
+  $('reconnect-phone').addEventListener('click',() => {if(appState.remote.enabled)connectPhone(appState.phone.token||$('token-input').value.trim());});
+  $('phone-toggle').addEventListener('click',() => {if(!phoneAuthorized())return;toggleEngine();refreshPhone();});
+  $('remote-ip').addEventListener('change',event=>changeRemote('ip',event.target.value));
+  $('remote-port').addEventListener('change',event=>changeRemote('port',event.target.value));
+  $('remote-token').addEventListener('change',event=>changeRemote('token',event.target.value));
+  $('reset-token').addEventListener('click',()=>changeRemote('token',randomToken()));
+  $('copy-url').addEventListener('click',()=>copyText(appState.remote.url));
+  $('submit-token').addEventListener('click',()=>connectPhone());
+  $('token-input').addEventListener('keydown',event=>{if(event.key==='Enter'){event.preventDefault();connectPhone();}});
+  $('use-current-token').addEventListener('click',()=>{$('token-input').value=appState.remote.token;});
+  $('disconnect-phone').addEventListener('click',()=>invalidatePhone());
+  $('phone-screen-btn').addEventListener('click',capturePhoneScreen);
+  $$('[data-frequency]').forEach(button => button.addEventListener('click',() => setPhoneFrequency(button.dataset.frequency)));
+  $$('[data-mode]').forEach(button=>button.addEventListener('click',()=>{appState.stats.mode=button.dataset.mode;renderDashboard();}));
+  $('all-matches').addEventListener('click',()=>openStatsDialog('matches'));$('all-clicks').addEventListener('click',()=>openStatsDialog('clicks'));
+  $('stats-search').addEventListener('input',event=>{appState.stats.query=event.target.value;renderStatsDialog();});$('stats-sort').addEventListener('change',event=>{appState.stats.dialogSort=event.target.value;renderStatsDialog();});
+  $$('[data-close]').forEach(button=>button.addEventListener('click',()=>$(button.dataset.close).close()));
+  $('expand-scatter').addEventListener('click',()=>{appState.stats.hover=null;$('scatter-dialog').showModal();drawScatter('scatter-large');});
+  $('copy-logs').addEventListener('click',()=>copyText(activeStatsScope().logs.map(log=>logTime(log.at,true)+' '+log.text).join('\n')));
+  $('export-backup').addEventListener('click',exportBackup);$('import-backup').addEventListener('click',()=>$('backup-file').click());$('backup-file').addEventListener('change',event=>importBackup(event.target.files[0]));
+  ['game','phone'].forEach(kind => $('show-'+kind).addEventListener('click',() => {
+    if(kind==='game' && appState.ui.selection){showToast('请先完成或取消画布选区。');return;}
+    const key=kind==='game'?'showGame':'showPhone';appState.ui[key]=!appState.ui[key];$(kind+'-preview').hidden=!appState.ui[key];$('show-'+kind).classList.toggle('active',appState.ui[key]);$('show-'+kind).setAttribute('aria-pressed',String(appState.ui[key]));if(kind==='game')resizeCanvas();
+  }));
+  document.addEventListener('keydown',event => {
+    if(event.key==='Escape' && appState.ui.selection){event.preventDefault();cancelSelection();return;}
+    if(event.key==='F8'){event.preventDefault();if(event.repeat || !appState.settings.hotkeys)return;toggleEngine();}
+  });
+  window.addEventListener('pagehide',() => {
+    lifecycle.backup.generation++;
+    if(appState.engine.running)stopEngine();
+    if(appState.ui.selection)cancelSelection();
+    setRemoteEnabled(false);lifecycle.ui.forEach(ticket => clearTimeout(ticket.handle));lifecycle.ui.clear();
+    appState.ui.feedback={};appState.ui.toast=null;appState.game.highlights={};$('toast').hidden=true;renderTasks();
+    persistStats();cancelAnimationFrame(lifecycle.canvas.frame);lifecycle.canvas.observer?.disconnect();lifecycle.dashboard.observer?.disconnect();
+  });
+  window.addEventListener('pageshow',event => {if(event.persisted){initializeCanvas();initializeDashboard();renderRuntime();renderDashboard();}});
+}
+// Public browser-only interfaces. All snapshots are detached from the model.
+window.GameAutoDemo=Object.freeze({
+  getSnapshot:() => JSON.parse(JSON.stringify({runtime:getRuntimeSnapshot(),tasks:appState.tasks,settings:appState.settings,stop:appState.stop,remote:appState.remote,phone:appState.phone,storage:{mode:appState.storage.mode,key:STORAGE_KEY,statsKey:STATS_KEY,statsMode:appState.stats.storage.mode}})),
+  start:startEngine,stop:stopEngine,toggle:toggleEngine,navigate,
+  testRecognition,setRemoteEnabled,setPhoneFrequency,refreshPhone,connectPhone,changeRemote,capturePhoneScreen,encodeQR,
+  getStatsSnapshot:()=>JSON.parse(JSON.stringify(statsEnvelope())),
+  subscribe(listener){const callback=event => listener(event.detail);document.addEventListener('demo:engine-event',callback);return () => document.removeEventListener('demo:engine-event',callback);},
+  captureCanvas:() => gameCanvas.toDataURL('image/png')
+});
+hydrateIcons();loadConfig();loadStats();renderTasks();renderStop();renderSettings();renderRuntime();updateRemoteAddress();
+renderStatusRows('phone-status',[['smartphone',PALETTE.sub,'未连接'],['mouse',PALETTE.sub,'—'],['timer',PALETTE.sub,'—']]);
+document.addEventListener('demo:engine-event',event=>recordEngineStats(event.detail));
+bindEvents();initializeCanvas();initializeDashboard();persistConfig();persistStats();renderDashboard();
+</script>
+</body>
+</html>

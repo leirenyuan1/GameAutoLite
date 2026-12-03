@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="760" viewBox="0 0 1200 760" role="img" aria-labelledby="title desc">
+  <title id="title">GameAutoLite 任务列表与测试识别示意</title>
+  <desc id="desc">蓝天白云工作台，任务绑定模拟游戏目标，98.2% 分数通过95%阈值；99%阈值时未达标。图中数据为示例，所有行为限于网页。</desc>
+  <defs>
+    <style>text{font-family:'Segoe UI','Microsoft YaHei','PingFang SC',sans-serif;fill:#1A2B3C}.sub{fill:#7A9AB8;font-size:13px}.label{font-size:14px}.heading{font-size:19px;font-weight:600}.blue{fill:#2196F3}.green{fill:#43A047}.icon{fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}</style>
+    <linearGradient id="sky" x2="0" y2="1"><stop stop-color="#E8F4FD"/><stop offset="1" stop-color="#F5FAFF"/></linearGradient>
+    <symbol id="target" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/></symbol>
+    <symbol id="check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+  </defs>
+  <path fill="#F5FAFF" d="M0 0h1200v760H0z"/>
+  <text x="40" y="49" font-size="26" font-weight="700">GameAutoLite</text><text x="40" y="77" class="sub">任务列表 · 识别测试与分数回显</text>
+  <rect x="996" y="31" width="164" height="30" rx="15" fill="#EAF4FD"/><text x="1078" y="51" text-anchor="middle" font-size="12" fill="#5A7A9A">交互演示 · 示例数据</text>
+  <rect x="40" y="105" width="700" height="594" rx="14" fill="#FFFFFF" stroke="#D6E9FA"/>
+  <path d="M54 106h116v592H54q-14 0-14-14V120q0-14 14-14" fill="#E8F4FD"/>
+  <text x="105" y="145" text-anchor="middle" font-size="12" font-weight="700" class="blue">GameAutoLite</text>
+  <rect x="48" y="177" width="114" height="40" rx="6" fill="#FFFFFF"/><text x="69" y="202" class="label blue">任务列表</text>
+  <g fill="#5A7A9A" font-size="14"><text x="69" y="251">停止条件</text><text x="69" y="300">全局设置</text><text x="69" y="349">远程监控</text><text x="69" y="398">数据看板</text></g>
+  <path d="M54 549h102" stroke="#D6E9FA"/><text x="66" y="578" class="sub">就绪</text><text x="66" y="603" class="sub">—</text><text x="66" y="628" class="sub">—</text>
+  <rect x="52" y="649" width="106" height="32" rx="6" fill="#43A047"/><text x="105" y="670" text-anchor="middle" font-size="12" style="fill:#FFFFFF">开始 (F8)</text>
+  <text x="192" y="149" class="heading">任务列表</text><text x="284" y="148" class="sub">2 个任务</text>
+  <rect x="605" y="123" width="112" height="34" rx="6" fill="#2196F3"/><text x="661" y="145" text-anchor="middle" font-size="13" style="fill:#FFFFFF">＋ 添加任务</text>
+  <rect x="191" y="177" width="526" height="299" rx="9" fill="#FFFFFF" stroke="#D6E9FA"/>
+  <path d="M200 177h508q9 0 9 9v36H191v-36q0-9 9-9" fill="#EAF4FD"/>
+  <rect x="207" y="191" width="15" height="15" rx="3" fill="#2196F3"/><use href="#check" x="207" y="191" width="15" height="15" class="icon" color="#FFFFFF"/>
+  <text x="233" y="204" font-size="14" font-weight="600">任务1 · 领取奖励</text><text x="623" y="204" class="sub">↑  ↓  复制</text>
+  <rect x="207" y="239" width="50" height="50" rx="8" fill="#EAF4FD"/><use href="#target" x="219" y="251" width="26" height="26" class="icon" color="#2196F3"/>
+  <text x="271" y="257" class="label">识别目标：领取奖励</text><text x="271" y="280" class="sub">靶场绑定 · 点击区域已配置</text>
+  <text x="207" y="322" class="label">匹配精确度</text><path d="M322 316H650" stroke="#EAF4FD" stroke-width="6" stroke-linecap="round"/><path d="M322 316H610" stroke="#64B5F6" stroke-width="6" stroke-linecap="round"/><circle cx="610" cy="316" r="7" fill="#2196F3"/><text x="664" y="322" class="label blue">95%</text>
+  <text x="207" y="360" class="label">限定识别范围</text><rect x="322" y="343" width="82" height="27" rx="5" fill="#F5FAFF" stroke="#D6E9FA"/><text x="363" y="361" text-anchor="middle" class="sub">全画布</text><text x="425" y="361" class="sub">支持画布内框选</text>
+  <rect x="207" y="393" width="494" height="43" rx="6" fill="#F5FAFF" stroke="#43A047"/><use href="#check" x="383" y="403" width="23" height="23" class="icon" color="#43A047"/><text x="419" y="421" font-size="16" font-weight="600" class="green">98.2%</text>
+  <text x="207" y="460" class="sub">测试识别：98.2 ≥ 95，绿色回显</text>
+  <rect x="191" y="491" width="526" height="63" rx="8" fill="#EAF4FD" stroke="#D6E9FA"/><text x="209" y="517" font-size="14">任务2 · 日常副本</text><text x="209" y="539" class="sub">阈值 95% · 折叠卡片</text>
+  <rect x="191" y="576" width="526" height="93" rx="8" fill="#F5FAFF" stroke="#D6E9FA"/><text x="207" y="602" class="label">阈值决定真实比较结果</text><text x="207" y="626" class="sub">将阈值调为 99% → 98.2% 未达标，显示橙色提示。</text><text x="207" y="650" class="sub">分数为固定模拟分，不执行桌面截图或 OpenCV。</text>
+  <rect x="764" y="105" width="396" height="395" rx="12" fill="url(#sky)" stroke="#D6E9FA"/><text x="785" y="139" class="heading">模拟游戏靶场</text><text x="785" y="163" class="sub">绿色高亮框 · 1.2 秒</text>
+  <path d="M765 380q85-60 178-14t216-18v139H765z" fill="#E8F4FD"/>
+  <rect x="808" y="210" width="307" height="94" rx="9" fill="#FFFFFF" stroke="#43A047" stroke-width="3"/><use href="#target" x="830" y="235" width="42" height="42" class="icon" color="#2196F3"/><text x="889" y="251" font-size="18">领取奖励</text><text x="889" y="277" font-size="13" class="green">任务1 · 98.2%</text>
+  <rect x="809" y="331" width="143" height="72" rx="8" fill="#FFFFFF" stroke="#D6E9FA"/><text x="880" y="360" text-anchor="middle" class="label">日常副本</text><text x="880" y="384" text-anchor="middle" class="sub">95.4%</text>
+  <rect x="971" y="331" width="143" height="72" rx="8" fill="#FFFFFF" stroke="#D6E9FA"/><text x="1042" y="360" text-anchor="middle" class="label">确认弹窗</text><text x="1042" y="384" text-anchor="middle" class="sub">96.8%</text>
+  <text x="785" y="464" class="sub">仅模拟网页内行为 · CSS 逻辑坐标</text>
+  <rect x="764" y="520" width="396" height="179" rx="12" fill="#FFFFFF" stroke="#D6E9FA"/><text x="785" y="553" class="heading">同一任务，同一份状态</text><text x="785" y="587" class="label">绑定目标 → 调整阈值 → 测试识别</text><path d="M787 610h349" stroke="#D6E9FA"/><text x="785" y="638" class="sub">支持添加、复制、排序、启用与区域设置。</text><text x="785" y="664" class="sub">运行时锁定编辑，导航与滚动保持可用。</text>
+  <text x="40" y="735" class="sub">功能示意图 · 请在 docs/index.html 操作实际浏览器演示</text>
+</svg>
