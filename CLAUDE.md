@@ -4,74 +4,117 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## 项目概览
 
-GameAutoLite 是 Windows 游戏自动化工具（PyQt6 桌面应用）：循环“截全屏 → OpenCV 模板匹配 → 人性化鼠标移动 → 真实按压点击”，支持停止条件、全局热键、悬浮窗、手机端远程监控（局域网 HTTP + 二维码）和 v4.0 数据看板。全仓库注释、docstring、UI 文案使用中文；界面图标只来自 `styles/icons.py` 的 SVG，禁止 emoji。
+GameAutoLite 是 Windows PyQt6 桌面工具：循环截屏、OpenCV 模板匹配、鼠标轨迹与按压点击，并提供停止条件、全局热键、悬浮窗、局域网手机监控与数据看板。当前实现包含 v4.1+ 看板排行限高与 `FullTaskStatsDialog` 全量明细、鼠标 1ms 计时分辨率申请与 `_micro_move` 连击微步进、统一原生浅底深字 `QToolTip`，以及单文件浏览器演示 `docs/index.html`。
 
-## 常用命令
+`docs/index.html` 是纯前端浏览器模拟演示：预置任务、分数、轨迹与手机界面均为示例数据，不控制真实桌面，不发起外部请求；网页保存状态与桌面配置相互独立。
 
-```bash
-pip install -r requirements.txt
-python main.py                 # 首次启动会请求 UAC 提权（keyboard 全局热键需要）
-python main.py --admin         # 已提权/跳过自动提权
-```
+## 常用命令、打包规范与回归测试
 
-打包（README 中的手动命令，仓库没有打包脚本）：
+源码运行：
 
-```bash
-python -m PyInstaller --noconfirm --windowed --icon=icon.ico --name=GameAutoLite --add-data "icon.ico;." main.py
-```
+~~~~powershell
+git clone https://github.com/leirenyuan1/GameAutoLite.git
+cd GameAutoLite
+python -m pip install -r requirements.txt
+python main.py
+python main.py --admin
+~~~~
 
-- 仓库没有测试套件、lint 或格式化配置，也没有单测命令；改动后至少用 `python -m py_compile <file>` 检查语法。
-- 运行时文件：程序目录下 `config.json` 与 `screenshots/`（均被 .gitignore 忽略）。
-- 单实例：`main.py` 用命名互斥体 `Local\GameAutoLite_SingleInstance` 拒绝重复启动；互斥体必须在 UAC 提权之后创建，防止提权重启自撞锁。
+首次启动会按程序流程请求 UAC 提权；`--admin` 用于已提权实例。`main.py` 在提权后创建命名互斥体 `Local\GameAutoLite_SingleInstance`，避免重复进程造成配置与全局热键冲突。
+
+Python 离屏回归命令：
+
+~~~~powershell
+python -B -m unittest discover -s tests -v
+~~~~
+
+当前 `tests/test_dashboard_limits.py` 与 `tests/test_refactor_regressions.py` 共发现 17 项测试；以后以实际发现数量为准。测试使用 `QT_QPA_PLATFORM=offscreen`、临时目录和热键桩，只在主动运行时执行，不随应用启动或打包自动运行。
+
+浏览器 Demo 回归命令：
+
+~~~~powershell
+node tests/phase4_regressions.cjs all --playwright <playwright模块路径> --out <临时输出目录>
+~~~~
+
+浏览器套件当前为 57 项；以运行输出为准。它离线加载 `docs/index.html` 并阻断外部请求；默认输出目录 `tests/phase4-results/` 已由 `.gitignore` 忽略。
+
+安装项目依赖及 PyInstaller：
+
+~~~~powershell
+python -m pip install -r requirements.txt
+python -m pip install pyinstaller
+~~~~
+
+打包期间仅临时收缩当前 PowerShell 进程的 `$env:PATH`，并在 `finally` 中恢复，不修改系统全局 `PATH`。只以 `main.py` 为入口并添加 `icon.ico`；不要把仓库根目录、`tests/` 或 `docs/` 放进 `--add-data`。发布前检查 `dist/GameAutoLite/` 没有误带本项目测试和演示文件。
+
+~~~~powershell
+$python = (Get-Command python).Source
+$pythonDir = Split-Path -Parent $python
+$originalPath = $env:PATH
+try {
+    $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot;$pythonDir;$(Join-Path $pythonDir 'Scripts');$PWD"
+    & $python -m PyInstaller --noconfirm --windowed --icon=icon.ico --name=GameAutoLite --add-data "icon.ico;." main.py
+} finally {
+    $env:PATH = $originalPath
+}
+~~~~
+
+`config.json` 与 `screenshots/` 位于程序目录；`config_manager.save_config()` 通过临时文件和 `os.replace` 原子写配置。
 
 ## 架构分层
 
 ### 入口与主窗口
 
 - `main.py`：日志 → UAC 提权 → 单实例锁 → 强制 `QT_SCALE_FACTOR=1` → QApplication + `CheckboxStyle` → `MainWindow`。
-- `main_window.py`：`SideBar + QStackedWidget` 五页结构（任务列表 / 停止条件 / 全局设置 / 远程监控 / 数据看板，索引 0~4）。持有任务卡片、`EngineThread`、`HotkeyManager`、远程 HTTP 服务、悬浮窗，并负责配置保存/加载、停止条件校验、看板遥测接线。页面控件通过 `self.chk_* = self._xxx_page.chk_*` 的快捷引用访问。
+- `main_window.py`：`SideBar + QStackedWidget` 五页结构（任务列表 / 停止条件 / 全局设置 / 远程监控 / 数据看板，索引 0~4）。持有任务卡片、`EngineThread`、`HotkeyManager`、远程 HTTP 服务与悬浮窗，负责配置加载装配、引擎启停、跨页协调和窗口生命周期。停止条件控件联动与序列化位于 `StopConditionsPage`，设置控件读写位于 `SettingsPage`，方案交互位于 `pages/scheme_io.py`；主窗口仍保留子控件快捷引用、委托方法与 `@property _stop_image_path` 代理。加载配置时先应用设置，再恢复置顶/`_restore_hotkeys()`/常驻悬浮窗；构建任务卡片后调用 `_refresh_stop_task_combo()`，再恢复停止条件。
 
 ### 核心层（不依赖 Qt Widgets）
 
-- `engine.py`：`EngineThread(QThread)`，循环“截图 → 按任务顺序匹配 → 随机延迟 → 点击 → 冷却”。四个停止条件由 `sc_enabled` 总开关控制；`_sleep_interruptible` 用 `Event.wait` 保证停止即时响应。信号：`status_update`、`stop_condition_met`、`stats_updated`（500ms 节流遥测）、`task_triggered`（单次触发包）。循环退出时把未发送的遥测余量存入 `final_stats_delta`，由主线程收割；finally 中 `image_engine.close_thread_sct()`。
-- `image_engine.py`：TLS 缓存当前线程的 mss 实例，`close_thread_sct()` 显式释放 GDI；截图失败会关闭句柄重建重试一次，再失败回退 pyautogui。`load_template` 用 `np.fromfile + cv2.imdecode` 支持中文路径。`find_best_match` / `find_template_with_score` 支持 `search_region`，返回值始终是换算回全屏的绝对物理坐标 `(x, y, w, h, score)`。
-- `mouse_controller.py`：防检测核心。区域内均匀随机取点、四阶贝塞尔曲线、控制点随机偏移、路径抖动、惯性速度曲线、真实按下/停留/松开。严禁替换为封装 click 或取区域中心点，不要简化随机性。
+- `engine.py`：`EngineThread(QThread)` 循环“截图 → 按任务顺序匹配 → 随机延迟 → 点击 → 冷却”。停止条件由 `sc_enabled` 总开关控制；`_sleep_interruptible` 用 `Event.wait` 支持中断等待。信号包括 `status_update`、`stop_condition_met`、`stats_updated`（500ms 节流）与 `task_triggered`。失败模板的 `None` 结果写入 `_template_cache`，缓存仅在本轮引擎运行有效；`click_count <= 0` 不执行点击。线程退出时把余量存入 `final_stats_delta` 供主线程收割，finally 中关闭当前线程截图句柄。
+- `image_engine.py`：用线程局部存储复用当前线程的 mss 实例，`close_thread_sct()` 显式释放 GDI；截图失败会关闭句柄重建重试一次，再失败回退 pyautogui。中文路径读取使用 `np.fromfile + cv2.imdecode`，保存使用 `cv2.imencode + encoded.tofile`；不要直接调用 `cv2.imread`/`cv2.imwrite`。`find_best_match` / `find_template_with_score` 支持 `search_region`，返回值始终是换算回全屏的绝对物理坐标 `(x, y, w, h, score)`。
+- `mouse_controller.py`：随机轨迹与点击核心。区域内均匀随机取点、四阶贝塞尔曲线、控制点随机偏移、路径抖动、惯性速度曲线、真实按下/停留/松开。严禁替换为封装 click 或取区域中心点，不要简化随机性。
 - `overlay_selector.py`：全屏框选器，冻结底图、选区镂空原色、4 倍准星放大镜；`get_region`（单选）、`get_regions`（多选 Enter/Backspace）、`get_region_with_image`（框选同时从冻结帧内存切片）。用独立 QEventLoop 阻塞等待。
 - `config_manager.py`：`config.json` 原子写入（tmp + `os.replace`）；`.galt` 方案文件是 JSON，图片 base64 内嵌，导入以 `stem_hash8.ext` 还原到 `screenshots/`。配置结构为 `{"settings": {...}, "tasks": [...]}`，看板历史在 `settings.stats_history`。
-- `remote_server.py`：多线程 HTTP 服务，从 8080 起尝试端口；手机端 HTML 模板是普通字符串（含 `{}`，不要改成 f-string）。`/toggle` 经 `QMetaObject.invokeMethod` 转发主线程。
+- `remote_server.py`：多线程 HTTP 服务，从 8080 起尝试最多 10 个端口；手机端模板位于 `pages/remote_template.py` 的 `MOBILE_HTML_TEMPLATE` 普通字符串常量，跨层按需导入且无循环依赖；不要改为 f-string 或外部 HTML。`/toggle` 经 `QMetaObject.invokeMethod(..., Qt.ConnectionType.QueuedConnection)` 转发主线程。
 - `hotkey_manager.py`：`keyboard` 全局热键，回调在钩子线程，必须用 `invokeMethod(QueuedConnection)` 转发主线程。
 
 ### UI 层
 
-- `pages/`：任务列表、停止条件、全局设置、远程监控、数据看板。`DashboardPage` 是 `QScrollArea`，维护“本次运行 session”和“历史累计 history”两套模型；KPI、排行榜、趋势图、物理像素散点、最近 50 条流水。
-- `widgets/`：`CollapsibleTaskCard`（折叠任务卡片）、`SideBar`、`FloatingWidget`、`HotkeyCaptureDialog`、`NavItem`。
-- `styles/`：`colors.py`、`qss.py`、SVG 图标库 `icons.py`、`checkbox_style.py`（必须在 QApplication 创建后设置）。
+- `pages/`：任务列表、停止条件、全局设置、远程监控、数据看板；还包含 `remote_template.py`、`scheme_io.py` 与 `utils.py`。`DashboardPage` 是 `QScrollArea`，维护 session/history 模型；`get_scatter_snapshot()` 与 `get_full_stats_snapshot()` 是弹窗读取数据的只读接口。
+- `widgets/`：`task_card.py`、`sidebar.py`、`floating_widget.py`、`hotkey_capture_dialog.py`、`nav_item.py`，以及抽离的 `dashboard_charts.py`（`ScatterPoint`、物理坐标纯函数、`make_dashboard_card`、`TrendChartWidget`、`ClickScatterWidget`、`ClickScatterDialog`、`FullTaskStatsDialog`）和 `match_highlight_overlay.py`。`task_card.py` 保留 `_MatchHighlightOverlay` 兼容别名。
+- `styles/`：`colors.py`、`qss.py`、SVG 图标库 `icons.py`、`checkbox_style.py`（必须在 QApplication 创建后设置）。`get_secondary_btn_qss()` 保留 `padding`/`hover_color` 参数；`get_tooltip_qss()` 使用白底 `#FFFFFF`、边框 `#D6E9FA`、正文 `#1A2B3C` 的原生浅底深字气泡。
+
+### 演示与测试资源
+
+- `docs/index.html` 是单文件浏览器 Demo，存储键为 `gameautolite.demo.config.v1` 和 `gameautolite.demo.stats.v1`；网页状态与桌面配置相互独立。`docs/assets/` 中四张 SVG 是文档示意图，预置内容为模拟数据。`tests/` 是主动运行的开发回归，不由 `main.py` 启动或打入桌面包。
 
 ## 关键设计约定
 
-- **坐标/DPI**：`main.py` 强制 `QT_SCALE_FACTOR=1`，overlay / mss / win32api 共用物理像素坐标系。overlay 拖拽用逻辑坐标，`_finalize()` 乘 `devicePixelRatioF()` 转物理像素。看板散点用 `QApplication.primaryScreen().geometry() * devicePixelRatio` 得到物理尺寸，按 Letterbox 等比映射。新增截图/鼠标/看板坐标功能必须沿用此约定。
-- **状态文本协议**：engine 发送纯中文句子（“运行中...”“匹配到「xx」, 延迟 Nms 后点击”“点击完成, 冷却 Nms”“截图失败, 1秒后重试...”“已停止”）。`main_window._on_status_update` 用关键词子串匹配（含“无可用任务”）；条件停止原因由 `_parse_stop_reason_lines` 正则结构化解析。改 engine 文案必须同步更新这两处。
-- **远程状态协议**：`_remote_status_cache` 包含 `icon1/2/3`（`{"key","color"}` 对象）、`line1/2/3`、`is_running`、`stop_reason`、`run_duration`、`total_matches`。`_set_sidebar_icon` 是图标唯一写入口；桌面端与 `remote_server.py` 的 JS 渲染必须同步。
-- **远程鉴权**：`start_server` 每次启动生成随机 token（`secrets.token_urlsafe(9)`，不持久化）。`/` 与 `/ping` 免鉴权，其余 `/status`、`/screenshot`、`/toggle` 必须带 `X-Auth-Token`；用 `hmac.compare_digest` 比较，空 token 无条件拒绝。手机端 token 通过 `http://ip:port/#tk=<token>` fragment 分发；401 时暂停轮询并弹令牌输入卡。鉴权 JSON、截图与页面响应统一加 `Cache-Control: no-store`。
-- **线程安全**：engine、keyboard 钩子、HTTP 请求线程都不得直接操作 UI 控件；统一用 Qt 信号或 `QMetaObject.invokeMethod` 回主线程。`styles/icons.py` 的 QPixmap/QIcon 也仅允许主线程调用。
-- **引擎生命周期**：`_start_engine` 先校验任务名（非空/不重复）、配置完整性（`is_configured` 要求 `enabled` + 图片 + 区域或跟随识别），再存盘并启动。`_stop_engine` 断开全部信号、`stop()`、最多等 3 秒；超时进入 `_engine_dying`，旧线程 finished 前拒绝新引擎。停止条件校验失败只警告并禁用该条件，不阻止启动。
-- **遥测/看板单一信源**：`stats_updated` 每 500ms 最多一包，`task_triggered` 只在点击实际完成后发送。停机时主线程先断开信号，再读取 `final_stats_delta` 补账；不要在 worker 退出时再 emit 最后一包，否则会双倍累加。`on_engine_stopped` 将 session 合并进 history；`export_stats_history` 在加载损坏时返回 `{}` 保护原数据；改名通过 `on_task_renamed` 合并 session/history 统计。
-- **任务字段/ROI**：`to_dict()` 字段为 `name, enabled, image_path, threshold, search_region, region, click_on_match, multi_region, regions, click_count, delay_min/max, cooldown_min/max`。`search_region` 是模板匹配的搜索 ROI；`region`/`regions` 是点击区域；`click_on_match` 表示点击匹配框。三者不要混淆。
-- **配置与关闭清理**：配置原子写入；`_save_config` 会先同步设置并导出 `stats_history`。`closeEvent` 依次停止引擎、收割遥测、停止远程服务、关闭悬浮窗与高亮浮窗、注销热键、保存配置、`image_engine.close_thread_sct()`。
-- **配置容错**：`_load_config` 不能假设 `settings`、`stop_conditions` 及其子字典一定是 dict；布尔、数值、任务名、图片路径必须做类型校验与默认回退。`config.json` 解析失败时先备份原文件并提示，不要静默覆盖。`CollapsibleTaskCard.from_dict` 的 `image_path` 必须先确认是 `str` 再交给 `QPixmap`。
-- **窄窗口布局**：主窗口最小 550×500。数据看板 KPI 为 2×2，`_DashboardCard.minimumSizeHint()` 宽度置 0，历史卡片等宽 1:1；不要在窄视口引入固定最小宽度或横向滚动条。动态文本（如排行第三列）用 `QFontMetrics` 量宽或 `setMinimumWidth`，不要用 `setFixedWidth` 静默裁切。
-- **防检测随机性**：engine 随机延迟、mouse_controller 随机取点/控制点偏移/路径抖动是产品核心，不要简化或改成确定性算法。
-- **图标规范**：所有界面图标来自 `styles/icons.py` 的 `_BODY`，新增图标只扩展该字典；禁止 emoji 字符。桌面端用 `set_label_icon` / `button_icon` / `IconButton`，手机端用 `svg_element` + `currentColor`。
+- **坐标与 DPI**：`main.py` 强制 `QT_SCALE_FACTOR=1`；应用级 ToolTip 样式由 `main.py` 调用 `get_tooltip_qss()` 设置；overlay、`mss` 与 Win32 鼠标 API 共用物理像素坐标约定。overlay 拖拽在 `_finalize()` 使用 `devicePixelRatioF()` 转换；看板散点按屏幕物理尺寸 Letterbox 等比映射。新增截图、鼠标或看板坐标功能沿用此契约。多屏、混合 DPI、热插拔需真机验证。
+- **状态文本协议**：引擎通过 `status_update` 发中文状态，如“运行中...”“匹配到「xx」, 延迟 Nms 后点击”“点击完成, 冷却 Nms”“截图失败, 1秒后重试...”“已停止”；停止条件原因另经 `stop_condition_met` 发出。`MainWindow._on_status_update()` 按关键词解析并更新侧栏；`_parse_stop_reason_lines()` 委托停止条件页解析原因。改动引擎状态文本时同步检查这两个消费者。
+- **远程状态协议**：`_remote_status_cache` 包含 `icon1/2/3`（`{"key","color"}`）、`line1/2/3`、`is_running`、`stop_reason`、`run_duration`、`total_matches`。`_set_sidebar_icon()` 是同步侧栏图标和 `_status_icons` 的唯一写入口。远程页面 JS 的渲染协议与 `pages/remote_template.py` 保持一致。
+- **远程鉴权**：`start_server()` 每次启动生成不持久化的 `secrets.token_urlsafe(9)`。GET `/` 与 `/ping` 豁免；GET `/status`、`/screenshot` 和 POST `/toggle` 要求 `X-Auth-Token`，用 `hmac.compare_digest` 比较，空 token 拒绝。手机端链接以 `#tk=<token>` 传递令牌，401 后暂停轮询并显示令牌输入卡。JSON、页面和成功截图响应设置 `Cache-Control: no-store`；截图准备失败的 500 文本响应不带该头。
+- **线程安全**：引擎、keyboard 钩子及 HTTP 请求线程不得操作 Qt 控件或调用 `styles/icons.py` 的 `QPixmap`/`QIcon`；使用 Qt 信号或 `QMetaObject.invokeMethod(..., Qt.ConnectionType.QueuedConnection)` 回到主线程。
+- **引擎生命周期**：`_start_engine()` 启动前校验任务名与配置。常规 `_stop_engine()` 断开信号并等待最多 3 秒，超时设置 `_engine_dying`，旧线程结束前不启动新引擎。关窗 `closeEvent()` 在引擎等待超时后只记日志，不设置同一超时标志；不要混淆两条路径。
+- **遥测单一信源**：`stats_updated` 最多每 500ms 聚合一包，`task_triggered` 在实际点击完成后发出。线程退出余量保存于 `final_stats_delta`，主线程断开信号后收割，不从 worker 末尾重复 emit。`on_engine_stopped()` 合并 session/history，`export_stats_history()` 在历史加载损坏时返回空快照，改名通过 `on_task_renamed()` 合并统计。
+- **任务字段与 ROI**：`CollapsibleTaskCard.to_dict()` 包含 `name, enabled, image_path, threshold, search_region, region, click_on_match, multi_region, regions, click_count, delay_min, delay_max, cooldown_min, cooldown_max`。`search_region` 是模板匹配 ROI；`region`/`regions` 是点击区域；`click_on_match` 表示点击匹配框。不要混淆三种范围。`from_dict()` 兼容旧延迟与点击模式字段；图片路径交给 `QPixmap` 前需由调用方确认类型。
+- **鼠标移动与点击契约**：区域内均匀随机选点，`_bezier_move()` 使用四阶贝塞尔曲线，控制点最大偏移按 `max(2, min(120, int(dist * 0.35)))` 自适应，并沿加减速时间轴查表推进；`_high_res_timer()` 请求 `timeBeginPeriod(1)`，但不保证操作系统每次调度都达到 1ms。连击第 2 至 N 次使用带 `±1px` 微颤的 `_micro_move()`；`click_in_regions(..., count)` 在同次连击固定于一个选中区域。保留随机取点、路径微抖和按下/停留/松开步骤，不替换为中心点或直线。`_real_click()` 在 `finally` 中松开；移动速度使用 `max(0.1, float(speed))` 防护；`click_in_region()` 与 `click_in_region_multi()` 对 `w <= 0 or h <= 0` 早退；落点上界为 `[x, x + max(0, w - 1)]`。
+- **看板全量统计**：`task_stats` 保留全量历史，不裁剪。有效任务 `<= 6` 时全展示；多于 6 个时显示 Top 5 与「其他 (共N项)」，并提供「查看全部 (N)」`FullTaskStatsDialog`。弹窗使用 `get_scatter_snapshot()`/`get_full_stats_snapshot()` 只读快照取数，不跨模块读取私有属性；声明 `WA_QuitOnClose=False` 与 `WA_DeleteOnClose`。排行分母为 `max(total_matches, sum_m)`，`QFontMetrics` 动态计算 `lbl_s` 宽度，`lbl_n` 使用 11px；不恢复固定 `setFixedWidth(135)`。`_update_history_clicks_display()` 不调用 `refresh_data()`，避免重置弹窗滚动条。
+- **设置与停止条件容错**：`MainWindow._load_config()` 处理配置根类型；先恢复设置，再处理任务卡片，调用 `_refresh_stop_task_combo()` 后才 `apply_stop_conditions(sc if isinstance(sc, dict) else {})`。`SettingsPage.apply_ui_settings()` 校验 dict、使用 `bool(...)` 归一化复选值，数值解析排除 bool；只对相关控件局部屏蔽信号，扫描间隔保留合法 0ms。`StopConditionsPage.apply_stop_conditions()` 的 `_safe_threshold` 使用 `math.isfinite` 并捕获 `OverflowError`。
+- **配置故障处理**：`config_manager.load_config()` 在文件不存在或 JSON 解析异常时均返回 `None`，解析异常会记日志；当前实现没有备份损坏配置，`MainWindow._load_config()` 也不能区分缺文件和解析失败，会走默认配置及新增任务。合法 JSON 根不是 dict 时也会新增默认任务后返回；`tasks` 不是列表时记错并忽略任务列表。文档与代码变更不得声称坏配置会自动备份。
+- **方案导入**：`pages/scheme_io.py` 先验证 `tasks` 为列表再清空任务；停止条件“否”按钮用 `NoRole` 且 Esc 可取消；新增模式不静默清空停止条件；`kept_names` 防同文件重名错绑；`restore_stop_image(..., None)` 避免旧停止图残留；导入结束调用 `_save_config()`。
+- **配置保存与关窗**：`_save_config()` 先同步设置并保存统计历史。`closeEvent()` 按实现注销热键、抑制悬浮窗、关闭卡片高亮；若引擎运行则断开信号、停止、等待并收割遥测；之后同步设置、异步停止远程服务、保存并关闭悬浮窗、保存配置、关闭当前线程 `mss` 句柄，再调用基类。
+- **窗口与排版**：主窗口最小尺寸 550×500；看板 KPI 为 2×2，卡片允许缩至可用宽度。排行文本用 `QFontMetrics`/`setMinimumWidth` 适配，不以固定宽度静默裁切。
+- **Tooltip 与样式**：沿用 `styles/qss.py:get_tooltip_qss()` 的白底深字原生气泡。容器背景使用类型或 `objectName` 作用域选择器，避免污染后代或原生 `QToolTip`；切页、关闭弹窗和选区时调用 `QToolTip.hideText()`。保留应用级样式入口与独立窗口的必要样式。
+- **选区竞态**：`MainWindow._is_selecting` 阻止并发框选；`_toggle_engine()` 首行拦截 `_suppress_floating`/`_is_selecting`。`prepare_selection_mode()` 异常时回滚；隐藏前停 `_preview_timer`、清理卡片高亮、悬浮窗动画与 Tooltip。主窗/悬浮窗/散点弹窗/完整统计弹窗任一可见并隐藏时处理事件、调用 `_flush_dwm()`；恢复时恢复窗口、raise 弹窗并复位 DWM 属性。显卡与驱动残影表现以实测为准。
+- **高亮计时器**：`CollapsibleTaskCard._highlight_timer` 只连接 `_close_overlay_only()`，不提前中断测试按钮的 2 秒回显；显式调用 `close_highlight_overlay()` 仍会立即关闭 overlay。
+- **离屏测试隔离**：构造 `MainWindow` 或运行离屏测试，除隔离 `CONFIG_FILE`、`load_config`、`save_config` 并禁用真实热键，还须把 `SCREENSHOTS_DIR` 打桩到临时目录，覆盖按值导入的所有模块：`config_manager`、`main_window`、`pages.stop_conditions_page`、`widgets.task_card`。不得读写项目的 `config.json` 或 `screenshots/`。
+- **图标规范**：新增图标只扩展 `styles/icons.py` 的 `_BODY`；桌面使用 `set_label_icon`/`button_icon`/`IconButton`，手机端使用 `svg_element` 与 `currentColor`。后台线程不渲染 `QPixmap`/`QIcon`。
 
 ## 验收与回归检查
 
-- 仓库没有测试套件或 lint；改动后至少对涉及文件执行 `python -m py_compile <file>`，并优先用 `QT_QPA_PLATFORM=offscreen` 做 UI 构造与布局冒烟。
-- 离屏构造 `MainWindow` 时必须使用临时 config 路径并禁用真实热键注册，不能写入用户 `config.json`。
-- 最低回归清单：
-  1. 新建卡片、`to_dict` / `from_dict`、`enabled` / `search_region` 往返；
-  2. `MainWindow` 五页构造、无启用任务分支、启动/停止控件锁定；
-  3. 引擎多任务匹配与无匹配循环（用假截图/假点击，不触发真实鼠标）；
-  4. 看板 420px 历史模式 4/6 位数行宽；
-  5. overlay DPR 与 `get_region_with_image` 切片；
-  6. 远程 token 校验（正确/错误/空 token）。
-- 真机验收另行覆盖：UAC 提权、单实例、真实截图/鼠标、mss 失败回退、高 DPI overlay、局域网手机端 401 与网络恢复。
+- 运行 `python -B -m unittest discover -s tests -v`。测试使用离屏 Qt、临时路径与热键桩；现有测试重点覆盖看板限高、统计快照、弹窗生命周期、UI/Tooltip 和配置值归一化。引擎假图循环、overlay DPR、远程令牌及完整导入事务仍需专门测试，测试数量以实际发现为准。
+- 离屏构造主窗口时按上文“离屏测试隔离”约定执行；不得使用仓库默认配置或截图路径。
+- 浏览器回归运行 `node tests/phase4_regressions.cjs all --playwright <playwright模块路径> --out <临时输出目录>`；测试数量以运行结果为准。桌面端与浏览器 Demo 的验证范围不可互相替代。
+- 保留核心回归检查：任务卡片 `to_dict/from_dict`、启用状态与 ROI 往返；主窗口五页、无启用任务及启停控件；引擎多任务循环使用假截图和假点击；看板 420px 历史行宽；overlay DPR 与冻结帧切片；远程令牌正确/错误/空值分支。
+- 真机另行检查 UAC 提权、单实例、真实截图和鼠标输入、`mss` 失败回退、高 DPI overlay、手机端 401 令牌输入及网络恢复。未验证的功能不要从浏览器 Demo 推断桌面表现。
