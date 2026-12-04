@@ -1,5 +1,5 @@
 'use strict';
-// 阶段四七项已确认缺陷的隔离浏览器回归；不连接真实桌面或局域网服务。
+// 浏览器体验版的隔离回归；覆盖交互、数据一致性与桌面布局，不连接真实桌面或局域网服务。
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
@@ -306,14 +306,15 @@ groups.integration=async()=>{
     const ids=await page.evaluate(()=>appState.tasks.slice(1).map(t=>t.id));for(const otherId of ids)await page.locator(`[data-task-id="${otherId}"] [data-field="enabled"]`).uncheck();
     await card.locator('[data-field="threshold"]').focus();await page.keyboard.press('End');await card.locator('[data-action="test"]').click();assert.ok(await card.locator('[data-action="test"]').evaluate(el=>el.classList.contains('fail')));
     await card.locator('[data-field="threshold"]').focus();await page.keyboard.press('ArrowLeft');await card.locator('[data-action="test"]').click();assert.ok(await card.locator('[data-action="test"]').evaluate(el=>el.classList.contains('pass')));
-    await card.locator('[data-field="roiEnabled"]').check();await card.locator('[data-action="roi"]').click();await dragRegion(page,{x:.04,y:.2,w:.46,h:.35});
+    await card.locator('[data-action="roi"]').click();await dragRegion(page,{x:.04,y:.2,w:.46,h:.35});
+    const roi=await page.evaluate(id=>({enabled:taskById(id).roiEnabled,rect:taskById(id).roi}),id);assert.equal(roi.enabled,true);assert.ok(Math.abs(roi.rect.x-.04)<.01&&Math.abs(roi.rect.y-.2)<.01&&Math.abs(roi.rect.w-.46)<.01&&Math.abs(roi.rect.h-.35)<.01);
     await card.locator('[data-action="region"]').click();await dragRegion(page,{x:.12,y:.31,w:.25,h:.14});
     for(const key of ['delayMin','delayMax','cooldownMin','cooldownMax'])await fillNumber(card.locator(`[data-field="${key}"]`),0);await fillNumber(card.locator('[data-field="clicks"]'),2);
     await copyOriginal(page,id);const copyId=await page.locator('#task-list [data-task-id]').nth(1).getAttribute('data-task-id');await page.locator(`[data-task-id="${copyId}"] [data-field="enabled"]`).uncheck();
     await page.locator('#nav-stop').click();await page.locator('#stop-enabled').check();await page.locator('#stop-count-enabled').check();await page.locator('#stop-task').selectOption(id);await fillNumber(page.locator('#stop-count'),2);
     await page.locator('#nav-settings').click();await page.locator('#move-speed').selectOption({label:'2.0X'});await page.locator('#click-speed').selectOption({label:'2.0X'});await fillNumber(page.locator('#scan-interval'),0);
     const config=await page.evaluate(()=>configSnapshot());await page.reload();assert.deepEqual(await page.evaluate(()=>configSnapshot()),config);
-    await connect(page);const baseline=await page.evaluate(()=>({...appState.stats.trendBaseline}));
+    await connect(page);const baseline=await page.evaluate(()=>({...appState.stats.trendBaseline}));assert.deepEqual(baseline,{});
     await page.evaluate(()=>{window.__engineEvents=[];GameAutoDemo.subscribe(event=>window.__engineEvents.push(event.type));});
     await page.locator('#phone-toggle').click();
     const running=await page.evaluate(()=>({locked:$('add-task').disabled&&[...document.querySelectorAll('[data-field]')].every(el=>el.disabled),lines:$('status-panel').children.length,nav:[...document.querySelectorAll('[data-page]')].every(el=>!el.disabled)}));assert.ok(running.locked&&running.nav);assert.equal(running.lines,3);
@@ -371,12 +372,12 @@ groups.integration=async()=>{
     await page.keyboard.press('Escape');assert.equal(await page.evaluate(()=>!!appState.ui.selection),false);
     return {ok:true};
   });
-  await test('integration clear stats resets both scopes keeps baseline and persists',async page=>{
+  await test('integration clear stats resets both scopes and empty trend and persists',async page=>{
     await configureRun(page);await connect(page);await page.locator('#engine-toggle').click();
     await page.locator('#nav-dashboard').click();assert.equal(await page.locator('#clear-stats').isDisabled(),true);
     await page.waitForFunction(()=>appState.engine.phase==='stopped-count');
     assert.equal(await page.locator('#clear-stats').isDisabled(),false);
-    const baseline=await page.evaluate(()=>({...appState.stats.trendBaseline}));
+    const baseline=await page.evaluate(()=>({...appState.stats.trendBaseline}));assert.deepEqual(baseline,{});
     await page.locator('#clear-stats').click();
     const after=await page.evaluate(()=>({session:statsTotals(appState.stats.session),history:statsTotals(appState.stats.history),buckets:appState.stats.trendBuckets,baseline:appState.stats.trendBaseline,phoneTriggers:$('phone-triggers').textContent}));
     assert.deepEqual(after.session,{matches:0,clicks:0,totalScore:0});assert.deepEqual(after.history,{matches:0,clicks:0,totalScore:0});
@@ -414,6 +415,111 @@ groups.integration=async()=>{
     return {dirty,canceled,reset,reloaded};
   });
 };
+groups.experience=async()=>{
+  for(const prefix of ['delay','cooldown'])await test(`experience sequential ${prefix} input keeps the untouched minimum`,async page=>{
+    await page.evaluate(prefix=>{const task=appState.tasks[0];task[prefix+'Min']=prefix==='delay'?200:400;task[prefix+'Max']=prefix==='delay'?500:800;renderTasks();},prefix);
+    const expectedMin=prefix==='delay'?200:400,card=page.locator('#task-list [data-task-id]').first(),maximum=card.locator(`[data-field="${prefix}Max"]`),minimum=card.locator(`[data-field="${prefix}Min"]`);
+    await maximum.fill('');const checkpoints=[];
+    for(const character of '1500'){await maximum.pressSequentially(character);const value=await minimum.inputValue();assert.equal(value,String(expectedMin),'a draft keystroke must not edit the paired field');checkpoints.push({typed:await maximum.inputValue(),minimum:value});}
+    await maximum.press('Tab');
+    const committed=await page.evaluate(prefix=>({min:appState.tasks[0][prefix+'Min'],max:appState.tasks[0][prefix+'Max']}),prefix);
+    assert.deepEqual(committed,{min:expectedMin,max:1500});assert.equal(await minimum.inputValue(),String(expectedMin));
+    await minimum.fill('');await minimum.pressSequentially('1600');await minimum.press('F8');await page.waitForFunction(()=>appState.engine.running);
+    const started=await page.evaluate(prefix=>({min:appState.tasks[0][prefix+'Min'],max:appState.tasks[0][prefix+'Max']}),prefix);
+    assert.deepEqual(started,{min:1600,max:1600},'F8 must commit and normalize the active numeric field before starting');
+    await page.keyboard.press('F8');await page.waitForFunction(()=>!appState.engine.running);return {checkpoints,committed,started};
+  });
+  await test('experience successful click uses cooldown without an extra scan interval',async page=>{
+    const result=await page.evaluate(()=>{
+      const saved={engineLater,engineIsCurrent,emitEngineEvent,renderRuntime,scanNext,randomBetween},queue=[],events=[],delays=[];
+      try{
+        engineLater=(generation,delay,callback)=>{delays.push(delay);queue.push(callback);return queue.length;};engineIsCurrent=()=>true;renderRuntime=()=>{};randomBetween=(min,max)=>min;
+        emitEngineEvent=type=>events.push(type);scanNext=()=>events.push('next-scan');
+        const task=appState.tasks[0];Object.assign(task,{clicks:1,cooldownMin:0,cooldownMax:0});appState.settings.scanInterval=10000;appState.stop.enabled=false;
+        Object.assign(appState.engine,{running:true,generation:1,runClicks:0,runTriggers:0,taskCounts:{}});
+        performClick(1,task,task.region,{score:98.2},0);let callbacks=0;while(queue.length&&callbacks++<10)queue.shift()();
+        return {delays,events,clicks:appState.engine.runClicks,triggers:appState.engine.runTriggers,pending:queue.length};
+      }finally{appState.engine.running=false;({engineLater,engineIsCurrent,emitEngineEvent,renderRuntime,scanNext,randomBetween}=saved);}
+    });
+    assert.equal(result.clicks,1);assert.equal(result.triggers,1);assert.deepEqual(result.events,['pointerdown','click','task-complete','next-scan']);assert.equal(result.pending,0);
+    assert.ok(result.delays.length>=2);assert.ok(result.delays.every(delay=>delay<10000));assert.ok(result.delays.slice(1).every(delay=>delay<=16),'only the configured zero cooldown and a browser scheduling yield may follow a click');return result;
+  });
+  await test('experience a fresh run clears real trend buckets and has no invented baseline',async page=>{
+    await page.evaluate(()=>{appState.stats.trendBuckets={[Math.floor(Date.now()/60000)]:7};appState.settings.scanInterval=10000;renderSettings();});
+    assert.deepEqual(await page.evaluate(()=>appState.stats.trendBaseline),{});
+    await page.locator('#engine-toggle').click();await page.waitForFunction(()=>appState.engine.running);
+    const started=await page.evaluate(()=>({totals:statsTotals(appState.stats.session),buckets:{...appState.stats.trendBuckets},baseline:{...appState.stats.trendBaseline}}));
+    assert.deepEqual(started.totals,{matches:0,clicks:0,totalScore:0});assert.deepEqual(started.buckets,{});assert.deepEqual(started.baseline,{});
+    await page.locator('#engine-toggle').click();return started;
+  });
+  await test('experience backup restore and reload keep dashboard sandbox and phone in one session',async page=>{
+    const backup=await makeBackup(page),id=backup.config.tasks[0].id,name=backup.config.tasks[0].name,at=Date.now();
+    for(const scope of [backup.stats.session,backup.stats.history])Object.assign(scope,{id:'run-restored-experience',tasks:{[id]:statsRow(id,84,108,8248.8,name)},runMs:60000,scans:120,costMs:2232,runs:1,lastSequence:4,settled:true,points:[],logs:[{at,text:'已保存会话'}]});
+    backup.stats.trendBuckets={[Math.floor(at/60000)]:84};await connect(page);
+    await page.evaluate(()=>{Object.assign(appState.engine,{runTriggers:3,runClicks:5,elapsedMs:9000,phase:'stopped-count',detail:{name:'旧会话',count:3},stopReason:{type:'count',text:'旧会话已停止'}});renderRuntime();refreshPhone();});
+    const read=()=>page.evaluate(()=>({runtime:getRuntimeSnapshot(),totals:statsTotals(appState.stats.session),phone:appState.phone.snapshot,kpi:{duration:$('kpi-duration').textContent,matches:$('kpi-matches').textContent,clicks:$('kpi-clicks').textContent},live:{duration:$('live-duration').textContent,triggers:$('live-triggers').textContent,clicks:$('live-clicks').textContent},phoneDuration:$('phone-duration').textContent,phoneTriggers:$('phone-triggers').textContent,stopCard:!$('stop-card').hidden}));
+    const verify=result=>{assert.equal(result.runtime.triggers,84);assert.equal(result.runtime.clicks,108);assert.equal(result.runtime.elapsedMs,60000);assert.equal(result.runtime.stopReason,null);assert.equal(result.totals.matches,84);assert.equal(result.totals.clicks,108);assert.deepEqual(result.kpi,{duration:'00:01:00',matches:'84 次',clicks:'108 次'});assert.deepEqual(result.live,{duration:'01:00',triggers:'84',clicks:'108'});assert.equal(result.phone.triggers,84);assert.equal(result.phone.clicks,108);assert.equal(result.phone.elapsedMs,60000);assert.equal(result.phoneDuration,'00:01:00');assert.equal(result.phoneTriggers,'84');assert.equal(result.stopCard,false);};
+    await importObject(page,backup,'restored-session');const restored=await read();verify(restored);
+    await page.reload();await connect(page);const reloaded=await read();verify(reloaded);return {restored,reloaded};
+  });
+  await test('experience historical view offers the same chart availability as desktop',async page=>{
+    await page.locator('#nav-dashboard').click();assert.ok(await page.locator('#scatter-card').isVisible());assert.ok(await page.locator('#trend-card').isVisible());
+    await page.locator('[data-mode="history"]').click();assert.ok(await page.locator('#scatter-card').isHidden());assert.ok(await page.locator('#trend-card').isHidden());assert.ok(await page.locator('#history-click-card').isVisible());assert.ok(await page.locator('#backup-card').isVisible());assert.equal(await page.evaluate(()=>$('scatter-dialog').open),false);
+    await page.locator('[data-mode="session"]').click();assert.ok(await page.locator('#scatter-card').isVisible());assert.ok(await page.locator('#trend-card').isVisible());assert.ok(await page.locator('#history-click-card').isHidden());return {historyChartsHidden:true,sessionChartsRestored:true};
+  });
+  await test('experience task controls dashboard order and narrow viewports match the product',async page=>{
+    const toolbar=page.locator('#task-list [data-task-id]').first().locator('.image-toolbar');
+    const buttons=await toolbar.locator('[data-action="upload"],[data-action="capture"],[data-action="test"]').evaluateAll(elements=>elements.map(el=>{const r=el.getBoundingClientRect();return {action:el.dataset.action,top:r.top,bottom:r.bottom};}));
+    assert.equal(buttons.length,3);assert.ok(Math.max(...buttons.map(b=>b.top))-Math.min(...buttons.map(b=>b.top))<3);
+    assert.ok(await page.evaluate(()=>!!($('task-list').compareDocumentPosition($('add-task'))&Node.DOCUMENT_POSITION_FOLLOWING)));
+    await page.locator('#nav-dashboard').click();
+    const dashboard=await page.evaluate(()=>{const rank=$('rank-matches').closest('.card').getBoundingClientRect(),trend=$('trend-card').getBoundingClientRect(),scatter=$('scatter-card').getBoundingClientRect();return {rankBottom:rank.bottom,trendTop:trend.top,scatterTop:scatter.top,trendRight:trend.right,scatterLeft:scatter.left};});
+    assert.ok(dashboard.rankBottom<=dashboard.trendTop);assert.ok(Math.abs(dashboard.trendTop-dashboard.scatterTop)<3);assert.ok(dashboard.trendRight<=dashboard.scatterLeft);
+    const viewports=[];for(const width of [1440,800,550,390]){await page.setViewportSize({width,height:1100});for(const tab of ['tasks','dashboard','remote']){await page.locator('#nav-'+tab).click();const measured=await page.evaluate(()=>({viewport:document.documentElement.clientWidth,page:document.documentElement.scrollWidth,content:$('page-scroll').clientWidth,contentScroll:$('page-scroll').scrollWidth}));assert.ok(measured.page<=measured.viewport+1,`${width}px ${tab}: page overflow`);assert.ok(measured.contentScroll<=measured.content+1,`${width}px ${tab}: content overflow`);viewports.push({width,tab,...measured});}}
+    return {buttons,dashboard,viewports};
+  });
+  await test('experience image picker uses built-in samples and cancellation preserves the task',async page=>{
+    await page.locator('#add-task').click();const card=page.locator('#task-list [data-task-id]').last(),id=await card.getAttribute('data-task-id');
+    const initial=await page.evaluate(id=>JSON.parse(JSON.stringify(taskById(id))),id);assert.equal(initial.targetId,'');assert.equal(initial.region,null);
+    await card.locator('[data-action="upload"]').click();assert.equal(await page.locator('#image-samples [data-image-target]').count(),3);assert.ok((await page.locator('#image-dialog').innerText()).includes('内置图片'));
+    await page.keyboard.press('F8');assert.equal(await page.evaluate(()=>appState.engine.running),false);await page.keyboard.press('Escape');
+    assert.equal(await page.evaluate(()=>$('image-dialog').open),false);assert.deepEqual(await page.evaluate(id=>taskById(id),id),initial);
+    await card.locator('[data-action="upload"]').click();await page.locator('#image-samples [data-image-target="dungeon"]').click();
+    const chosen=await page.evaluate(id=>({targetId:taskById(id).targetId,region:taskById(id).region,expected:targetById('dungeon').rect,configured:isConfigured(taskById(id))}),id);
+    assert.equal(await page.evaluate(()=>$('image-dialog').open),false);assert.equal(chosen.targetId,'dungeon');assert.deepEqual(chosen.region,chosen.expected);assert.equal(chosen.configured,true);assert.equal(await card.locator('.target-thumb').getAttribute('title'),'日常副本');
+    await card.locator('[data-action="test"]').click();assert.ok((await card.locator('[data-action="test"]').innerText()).includes('95.4%'));
+    const saved=await page.evaluate(id=>JSON.parse(JSON.stringify(taskById(id))),id);await page.reload();assert.deepEqual(await page.evaluate(id=>taskById(id),id),saved);return {initial,chosen,saved};
+  });
+  await test('experience screenshot capture retries incomplete targets and cancels without replacing an image',async page=>{
+    const card=page.locator('#task-list [data-task-id]').first(),id=await card.getAttribute('data-task-id'),before=await page.evaluate(id=>JSON.parse(JSON.stringify(taskById(id))),id);
+    await card.locator('[data-action="capture"]').click();await dragRegion(page,{x:.12,y:.31,w:.13,h:.08});
+    const incomplete=await page.evaluate(id=>({kind:appState.ui.selection?.kind,start:appState.ui.selection?.start,pointerId:appState.ui.selection?.pointerId,task:taskById(id),toast:$('toast').textContent}),id);
+    assert.equal(incomplete.kind,'capture');assert.equal(incomplete.start,null);assert.equal(incomplete.pointerId,null);assert.ok(incomplete.toast.includes('完整框住'));assert.deepEqual(incomplete.task,before);
+    await page.keyboard.press('Escape');assert.equal(await page.evaluate(()=>appState.ui.selection),null);assert.deepEqual(await page.evaluate(id=>taskById(id),id),before);
+    await card.locator('[data-action="capture"]').click();await dragRegion(page,{x:.12,y:.31,w:.13,h:.08});assert.equal(await page.evaluate(()=>appState.ui.selection?.kind),'capture');
+    await dragRegion(page,{x:.52,y:.23,w:.44,h:.32});
+    const captured=await page.evaluate(id=>({selection:appState.ui.selection,target:taskById(id).targetId,region:taskById(id).region,locked:$('add-task').disabled}),id);
+    assert.equal(captured.selection,null);assert.equal(captured.target,'dungeon');assert.deepEqual(captured.region,before.region);assert.equal(captured.locked,false);assert.equal(await card.locator('.target-thumb').getAttribute('title'),'日常副本');return {incomplete,captured};
+  });
+  await test('experience task toolbar exports and restores a real browser backup',async page=>{
+    await renameFirst(page,'工具栏备份任务');const expected=await makeBackup(page),downloadPromise=page.waitForEvent('download');await page.locator('#export-scheme').click();const download=await downloadPromise;
+    assert.equal(download.suggestedFilename(),'GameAutoLite-demo-backup.json');assert.equal(await download.failure(),null);const backupPath=path.join(output,'experience-toolbar-backup.json');await download.saveAs(backupPath);
+    const disk=JSON.parse(fs.readFileSync(backupPath,'utf8'));assert.equal(disk.format,'GameAutoLite browser demo');assert.deepEqual(disk.config,expected.config);assert.deepEqual(disk.stats,expected.stats);
+    await renameFirst(page,'导入前的临时任务');const previous=await page.evaluate(()=>{cancelUI('toast');$('toast').textContent='';return lifecycle.backup.generation;});
+    const chooseFile=page.waitForEvent('filechooser');await page.locator('#import-scheme').click();const chooser=await chooseFile;await chooser.setFiles(backupPath);
+    await page.waitForFunction(previous=>lifecycle.backup.generation>previous&&$('backup-file').value===''&&$('toast').textContent==='演示备份已恢复。',previous);
+    assert.deepEqual(await page.evaluate(()=>configSnapshot()),expected.config);assert.deepEqual(await page.evaluate(()=>statsEnvelope()),expected.stats);return {name:download.suggestedFilename(),file:backupPath,restored:true};
+  });
+  await test('experience selection keeps a frozen original inside the red frame and cancels safely',async page=>{
+    const previous=await page.evaluate(()=>({...appState.tasks[0].region}));
+    await page.locator('[data-action="region"]').first().click();await page.locator('#game-canvas').scrollIntoViewIfNeeded();const box=await page.locator('#game-canvas').boundingBox();
+    await page.mouse.move(box.x+box.width*.12,box.y+box.height*.31);await page.mouse.down();await page.mouse.move(box.x+box.width*.33,box.y+box.height*.46,{steps:8});
+    const selected=await page.evaluate(()=>{const selection=appState.ui.selection,frame=selection.frozenFrame;drawGame(performance.now()+10000);const at=(ctx,x,y)=>Array.from(ctx.getImageData(Math.round(x*gameCanvas.width),Math.round(y*gameCanvas.height),1,1).data),edge=gameContext.getImageData(Math.round((selection.start.x+selection.end.x)/2*gameCanvas.width)-1,Math.round(Math.min(selection.start.y,selection.end.y)*gameCanvas.height)-2,3,5).data;let redFrame=false;for(let i=0;i<edge.length;i+=4)if(edge[i]>200&&edge[i+1]<100&&edge[i+2]<100)redFrame=true;return {frozen:!!frame,size:{w:frame.width,h:frame.height,bw:gameCanvas.width,bh:gameCanvas.height},cursor:selection.cursor,redFrame,inside:at(gameContext,.2,.4),originalInside:at(frame.getContext('2d'),.2,.4),outside:at(gameContext,.03,.8),originalOutside:at(frame.getContext('2d'),.03,.8)};});
+    assert.ok(selected.frozen&&selected.redFrame);assert.equal(selected.size.w,selected.size.bw);assert.equal(selected.size.h,selected.size.bh);assert.deepEqual(selected.inside,selected.originalInside);assert.ok(selected.outside.slice(0,3).reduce((a,b)=>a+b,0)<selected.originalOutside.slice(0,3).reduce((a,b)=>a+b,0));assert.ok(Math.abs(selected.cursor.x-.33)<.02&&Math.abs(selected.cursor.y-.46)<.02);
+    await page.keyboard.press('Escape');await page.mouse.up();assert.equal(await page.evaluate(()=>appState.ui.selection),null);assert.deepEqual(await page.evaluate(()=>appState.tasks[0].region),previous);return selected;
+  });
+};
+
 groups.auth=async()=>{
   for(const frequency of [1000,2000,5000])for(const valid of [true,false])await test(`P4-01 checking frequency ${frequency} ${valid?'success':'failure'}`,async page=>{
     await setupRemote(page);if(!valid)await page.locator('#token-input').fill('invalid-token');
@@ -442,8 +548,7 @@ groups.auth=async()=>{
   for(const field of ['ip','port','token','service','disconnect'])await test(`P4-01 cancel authentication ${field}`,async page=>{
     await setupRemote(page);await page.locator('#submit-token').click();
     if(field==='ip')await page.locator('#remote-ip').selectOption('100.80.10.20');
-    else if(field==='port'){await page.locator('#remote-port').fill('9090');await page.locator('#remote-port').press('Tab');}
-    else if(field==='token'){await page.locator('#remote-token').fill('new-token');await page.locator('#remote-token').press('Tab');}
+    else if(field==='port'||field==='token'){if(!await page.locator('#demo-settings').evaluate(el=>el.open))await page.locator('#demo-settings > summary').click();const input=page.locator(field==='port'?'#debug-port':'#debug-token');await input.fill(field==='port'?'9090':'new-token');await input.press('Tab');}
     else if(field==='service')await page.locator('#service-enabled').uncheck();
     else await page.evaluate(()=>invalidatePhone());
     await page.waitForTimeout(500);const after=await state(page);settledPhone(after,'idle',0);return after;
