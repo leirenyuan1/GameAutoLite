@@ -1,25 +1,185 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="760" viewBox="0 0 1200 760" role="img" aria-labelledby="title desc">
-  <title id="title">GameAutoLite 数据看板示意</title><desc id="desc">示例运行的四张 KPI、十五分钟趋势、任务排行及点击散点分布。前十四分钟是展示基线，不计入 KPI；数据仅为示意。</desc>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1200" height="840" viewBox="0 0 1200 840" role="img" aria-labelledby="title desc" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="13" fill="#1A2B3C">
+  <title id="title">GameAutoLite 桌面端数据看板</title>
+  <desc id="desc">按桌面端本次运行视图的实际顺序绘制：四项指标为两行两列，下方依次是任务触发排行、并排的最近十五分钟趋势与物理屏幕点击分布，以及最近执行流水。示例运行十四分十八秒，八十四次匹配、一百零八次点击；排行和十五个趋势节点合计八十四次。所有数值与分布仅为示例，非软件截图或性能实测。</desc>
   <defs>
-    <style>text{font-family:'Segoe UI','Microsoft YaHei','PingFang SC',sans-serif;fill:#1A2B3C}.sub{font-size:12px;fill:#7A9AB8}.label{font-size:14px}.heading{font-size:17px;font-weight:600}.value{font-size:28px;fill:#2196F3;font-weight:600}</style>
-    <linearGradient id="area" x2="0" y2="1"><stop stop-color="#64B5F6" stop-opacity=".24"/><stop offset="1" stop-color="#64B5F6" stop-opacity="0"/></linearGradient>
+    <g id="i-zap"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></g>
+    <g id="i-mouse"><path d="M12 3a7 7 0 0 1 7 7v4a7 7 0 0 1-14 0v-4a7 7 0 0 1 7-7z"/><path d="M12 6.5v4"/></g>
+    <g id="i-timer"><circle cx="12" cy="13.5" r="7"/><path d="M9 2.5h6"/><path d="M12 2.5v4"/><path d="M12 13.5v-3.5"/><path d="M12 13.5h2.2"/></g>
+    <g id="i-octagon"><polygon points="8 2 16 2 22 8 22 16 16 22 8 22 2 16 2 8 8 2"/><path d="M8.5 12h7"/></g>
+    <g id="i-gamepad"><path d="M17.3 5H6.7a4 4 0 0 0-3.98 3.59C2.6 9.42 2 14.46 2 16a3 3 0 0 0 3 3c1 0 1.5-.5 2-1l1.4-1.4A2 2 0 0 1 9.8 16h4.4a2 2 0 0 1 1.4.6L17 18c.5.5 1 1 2 1a3 3 0 0 0 3-3c0-1.5-.6-6.6-.7-7.3A4 4 0 0 0 17.3 5z"/><path d="M6.5 11h4"/><path d="M8.5 9v4"/><circle cx="14.8" cy="12.3" r="1"/><circle cx="18.2" cy="9.7" r="1"/></g>
+    <g id="i-list"><path d="M8.5 6h12"/><path d="M8.5 12h12"/><path d="M8.5 18h12"/><path d="M3.5 6h.01"/><path d="M3.5 12h.01"/><path d="M3.5 18h.01"/></g>
+    <g id="i-settings"><path stroke-width="1.7" d="M9.80 5.04 L9.97 4.99 L10.14 4.94 L10.31 4.90 L10.48 4.86 L9.84 1.83 L10.91 1.66 L12.00 1.60 L13.09 1.66 L14.16 1.83 L13.52 4.86 L13.69 4.90 L13.86 4.94 L14.03 4.99 L14.20 5.04 L16.93 6.62 L17.06 6.74 L17.18 6.86 L17.31 6.99 L17.42 7.12 L19.73 5.04 L20.41 5.89 L21.01 6.80 L21.50 7.77 L21.89 8.79 L18.94 9.74 L18.99 9.91 L19.04 10.08 L19.09 10.25 L19.13 10.42 L19.13 13.58 L19.09 13.75 L19.04 13.92 L18.99 14.09 L18.94 14.26 L21.89 15.21 L21.50 16.23 L21.01 17.20 L20.41 18.11 L19.73 18.96 L17.42 16.88 L17.31 17.01 L17.18 17.14 L17.06 17.26 L16.93 17.38 L14.20 18.96 L14.03 19.01 L13.86 19.06 L13.69 19.10 L13.52 19.14 L14.16 22.17 L13.09 22.34 L12.00 22.40 L10.91 22.34 L9.84 22.17 L10.48 19.14 L10.31 19.10 L10.14 19.06 L9.97 19.01 L9.80 18.96 L7.07 17.38 L6.94 17.26 L6.82 17.14 L6.69 17.01 L6.58 16.88 L4.27 18.96 L3.59 18.11 L2.99 17.20 L2.50 16.23 L2.11 15.21 L5.06 14.26 L5.01 14.09 L4.96 13.92 L4.91 13.75 L4.87 13.58 L4.87 10.42 L4.91 10.25 L4.96 10.08 L5.01 9.91 L5.06 9.74 L2.11 8.79 L2.50 7.77 L2.99 6.80 L3.59 5.89 L4.27 5.04 L6.58 7.12 L6.69 6.99 L6.82 6.86 L6.94 6.74 L7.07 6.62 Z"/><circle cx="12" cy="12" r="3.8" stroke-width="1.7"/></g>
+    <g id="i-smartphone"><rect x="6.5" y="2" width="11" height="20" rx="2.5"/><path d="M10.5 18.5h3"/></g>
+    <g id="i-play"><path d="M7.5 4.8 18.7 12 7.5 19.2z"/></g>
+    <g id="i-bar-chart"><path d="M12 20V10"/><path d="M18 20V4"/><path d="M6 20v-4"/></g>
+    <g id="i-refresh-cw"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></g>
+    <g id="i-copy"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></g>
+    <g id="i-maximize-2"><path d="M15 3h6v6"/><path d="M9 21H3v-6"/><path d="M21 3l-7 7"/><path d="M3 21l7-7"/></g>
+    <clipPath id="window-clip"><rect x="40" y="108" width="1120" height="662" rx="10"/></clipPath>
+    <linearGradient id="trend-area" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2196F3" stop-opacity=".24"/><stop offset="1" stop-color="#2196F3" stop-opacity="0"/></linearGradient>
   </defs>
-  <path fill="#F5FAFF" d="M0 0h1200v760H0z"/><text x="40" y="49" font-size="26" font-weight="700">数据看板</text><text x="40" y="77" class="sub">任务按稳定 taskId 累计 · 删除任务保留历史</text>
-  <rect x="827" y="31" width="100" height="34" rx="6" fill="#2196F3"/><text x="877" y="53" text-anchor="middle" font-size="13" style="fill:#FFFFFF">本次运行</text><rect x="936" y="31" width="100" height="34" rx="6" fill="#FFFFFF" stroke="#D6E9FA"/><text x="986" y="53" text-anchor="middle" font-size="13">历史累计</text><text x="1159" y="53" text-anchor="end" class="sub">示例数据</text>
-  <g fill="#FFFFFF" stroke="#D6E9FA"><rect x="40" y="103" width="265" height="116" rx="10"/><rect x="325" y="103" width="265" height="116" rx="10"/><rect x="610" y="103" width="265" height="116" rx="10"/><rect x="895" y="103" width="265" height="116" rx="10"/></g>
-  <text x="58" y="130" class="sub">运行时长</text><text x="58" y="170" class="value">00:02:18</text><text x="58" y="199" class="sub">本次运行 · 1 次启动</text>
-  <text x="343" y="130" class="sub">匹配触发</text><text x="343" y="170" class="value">24 次</text><text x="343" y="199" class="sub">完整任务触发计数</text>
-  <text x="628" y="130" class="sub">累计点击</text><text x="628" y="170" class="value">31 次</text><text x="628" y="199" class="sub">包含中断前已完成点击</text>
-  <text x="913" y="130" class="sub">平均扫描耗时</text><text x="913" y="170" class="value">0.6 ms</text><text x="913" y="199" class="sub">浏览器模拟计算耗时</text>
-  <rect x="40" y="239" width="720" height="263" rx="10" fill="#FFFFFF" stroke="#D6E9FA"/><text x="59" y="271" class="heading">最近 15 分钟 · 触发趋势</text><text x="738" y="271" text-anchor="end" class="sub">前 14 分钟为模拟基线</text>
-  <g stroke="#D6E9FA" stroke-dasharray="3 5"><path d="M83 310h638M83 354h638M83 398h638M83 442h638"/></g><g class="sub" text-anchor="end"><text x="70" y="314">30</text><text x="70" y="358">20</text><text x="70" y="402">10</text><text x="70" y="446">0</text></g>
-  <path d="M83 407l45-13 46 9 45-26 46 17 45-9 46 13 45-22 46 13 45-9 46 13 45-9 46 13 45-18 46-43V442H83z" fill="url(#area)"/>
-  <path d="M83 407l45-13 46 9 45-26 46 17 45-9 46 13 45-22 46 13 45-9 46 13 45-9 46 13 45-18" fill="none" stroke="#64B5F6" stroke-width="2.5"/><path d="M675 379l46-43" fill="none" stroke="#43A047" stroke-width="3"/><circle cx="721" cy="336" r="5" fill="#43A047"/><text x="698" y="322" font-size="13" fill="#43A047">24</text><text x="83" y="463" class="sub">−14 分钟</text><text x="390" y="463" class="sub">−7 分钟</text><text x="721" y="463" text-anchor="end" class="sub">当前</text><text x="59" y="487" class="sub">展示基线不计入 KPI；启动时保留基线，仅更新当前节点。</text>
-  <rect x="780" y="239" width="380" height="263" rx="10" fill="#FFFFFF" stroke="#D6E9FA"/><text x="799" y="271" class="heading">点击分布</text><text x="1138" y="271" text-anchor="end" class="sub">支持放大</text>
-  <rect x="811" y="294" width="316" height="159" rx="4" fill="#F5FAFF" stroke="#D6E9FA"/><g fill="#43A047" fill-opacity=".8"><circle cx="855" cy="332" r="4"/><circle cx="867" cy="338" r="4"/><circle cx="871" cy="328" r="4"/><circle cx="880" cy="341" r="4"/><circle cx="858" cy="345" r="4"/><circle cx="963" cy="394" r="4"/><circle cx="977" cy="400" r="4"/><circle cx="982" cy="388" r="4"/><circle cx="991" cy="396" r="4"/><circle cx="1049" cy="342" r="4"/><circle cx="1058" cy="348" r="4"/><circle cx="1067" cy="338" r="4"/><circle cx="1074" cy="353" r="4"/></g>
-  <path d="M977 294v159M811 400h316" stroke="#EF5350" stroke-dasharray="5 4"/><rect x="985" y="412" width="124" height="27" rx="4" fill="#FFFFFF" stroke="#D6E9FA"/><text x="997" y="430" font-size="11">x: 260 · y: 225</text><text x="799" y="484" class="sub">8 CSS px 命中 · DPR 适配 · 逻辑坐标</text>
-  <rect x="40" y="522" width="550" height="177" rx="10" fill="#FFFFFF" stroke="#D6E9FA"/><text x="59" y="554" class="heading">任务触发排行与占比</text><text x="567" y="554" text-anchor="end" font-size="12" fill="#2196F3">查看全部 (7)</text>
-  <text x="59" y="584" font-size="13">1  领取奖励</text><text x="567" y="584" text-anchor="end" class="sub">12 次 · 50%</text><rect x="59" y="597" width="508" height="6" rx="3" fill="#EAF4FD"/><rect x="59" y="597" width="254" height="6" rx="3" fill="#64B5F6"/><text x="59" y="630" class="sub">超过 6 项：Top 5 ＋ 第六行「其他」</text><text x="59" y="654" class="sub">本图仅节选首行；明细保留全部任务与真实名次。</text><text x="59" y="679" class="sub">8 列明细 · 4 维排序 · 实时名称搜索</text>
-  <rect x="610" y="522" width="550" height="177" rx="10" fill="#FFFFFF" stroke="#D6E9FA"/><text x="629" y="554" class="heading">最近 50 条流水与备份</text><text x="1138" y="554" text-anchor="end" font-size="12" fill="#2196F3">复制流水</text><text x="629" y="585" class="sub">14:02:18  领取奖励 · 点击完成 (260, 225)</text><text x="629" y="611" class="sub">14:02:18  领取奖励 · 完整任务触发 · 98.2%</text><path d="M629 628h509" stroke="#D6E9FA"/><text x="629" y="651" class="sub">历史模式提供点击贡献榜及 JSON 备份迁移。</text><text x="629" y="678" class="sub">点击与完整触发分别入账，停止仅结算一次。</text>
-  <text x="40" y="735" class="sub">看板示意图 · 示例数字与分布不代表真实桌面运行结果</text>
+  <rect x="0" y="0" width="1200" height="840" rx="0" fill="#F5FAFF" stroke="none"/>
+  <text x="40" y="48" font-size="26" fill="#1A2B3C" font-weight="700">数据看板</text>
+  <text x="40" y="78" font-size="13" fill="#7A9AB8">本次运行与历史累计，按任务查看匹配、点击与执行记录。</text>
+  <text x="1160" y="48" font-size="12" fill="#7A9AB8" text-anchor="end">桌面端 · 示例数据</text>
+  <g id="desktop-window" clip-path="url(#window-clip)">
+  <rect x="40" y="108" width="1120" height="662" rx="0" fill="#F5FAFF" stroke="none"/>
+  <rect x="40" y="108" width="1120" height="32" rx="0" fill="#FFFFFF" stroke="none"/>
+  <use xlink:href="#i-gamepad" transform="translate(52 116) scale(0.666667)" fill="none" stroke="#2196F3" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="77" y="129" font-size="12" fill="#1A2B3C">GameAutoLite</text>
+  <path d="M1046 124h10m39-5h10v10h-10m43-10 10 10m0-10-10 10" fill="none" stroke="#7A9AB8" stroke-width="1.2"/>
+  <path d="M40 140h1120" fill="none" stroke="#D6E9FA" stroke-width="1"/>
+  <g id="sidebar">
+  <rect x="40" y="140" width="130" height="630" rx="0" fill="#E8F4FD" stroke="none"/>
+  <use xlink:href="#i-gamepad" transform="translate(91 157) scale(1.166667)" fill="none" stroke="#2196F3" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="105" y="207" font-size="12" fill="#2196F3" font-weight="700" text-anchor="middle">GameAutoLite</text>
+  <path d="M52 221h106" fill="none" stroke="#D6E9FA" stroke-width="1"/>
+  <use xlink:href="#i-list" transform="translate(64 245) scale(0.666667)" fill="none" stroke="#5A7A9A" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="91" y="258" font-size="13" fill="#5A7A9A">任务列表</text>
+  <use xlink:href="#i-octagon" transform="translate(64 289) scale(0.666667)" fill="none" stroke="#5A7A9A" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="91" y="302" font-size="13" fill="#5A7A9A">停止条件</text>
+  <use xlink:href="#i-settings" transform="translate(64 333) scale(0.666667)" fill="none" stroke="#5A7A9A" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="91" y="346" font-size="13" fill="#5A7A9A">全局设置</text>
+  <use xlink:href="#i-smartphone" transform="translate(64 377) scale(0.666667)" fill="none" stroke="#5A7A9A" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="91" y="390" font-size="13" fill="#5A7A9A">远程监控</text>
+  <rect x="48" y="409" width="114" height="40" rx="8" fill="#FFFFFF" stroke="none"/>
+  <use xlink:href="#i-bar-chart" transform="translate(64 421) scale(0.666667)" fill="none" stroke="#2196F3" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="91" y="434" font-size="13" fill="#2196F3" font-weight="700">数据看板</text>
+  <path d="M50 620h110" fill="none" stroke="#D6E9FA" stroke-width="1"/>
+  <use xlink:href="#i-zap" transform="translate(52 638) scale(0.583333)" fill="none" stroke="#7A9AB8" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="74" y="650" font-size="13" fill="#7A9AB8">就绪</text>
+  <use xlink:href="#i-mouse" transform="translate(52 662) scale(0.583333)" fill="none" stroke="#7A9AB8" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="74" y="674" font-size="13" fill="#7A9AB8">—</text>
+  <use xlink:href="#i-timer" transform="translate(52 686) scale(0.583333)" fill="none" stroke="#7A9AB8" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="74" y="698" font-size="13" fill="#7A9AB8">—</text>
+  <rect x="50" y="722" width="110" height="36" rx="8" fill="#43A047" stroke="none"/>
+  <use xlink:href="#i-play" transform="translate(77 732) scale(0.666667)" fill="none" stroke="#FFFFFF" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="99" y="745" font-size="13" fill="#FFFFFF" font-weight="700">开始</text>
+  </g>
+  <g id="dashboard-toolbar">
+  <text x="182" y="173" font-size="16" fill="#1A2B3C" font-weight="700">数据看板</text>
+  <rect x="836" y="150" width="96" height="28" rx="6" fill="#2196F3" stroke="#2196F3"/>
+  <text x="884" y="169" font-size="12" fill="#FFFFFF" text-anchor="middle" font-weight="700">本次运行</text>
+  <rect x="940" y="150" width="96" height="28" rx="6" fill="#FFFFFF" stroke="#D6E9FA"/>
+  <text x="988" y="169" font-size="12" fill="#7A9AB8" text-anchor="middle">历史累计</text>
+  <rect x="1044" y="150" width="104" height="28" rx="6" fill="#FFFFFF" stroke="#D6E9FA"/>
+  <use xlink:href="#i-refresh-cw" transform="translate(1054 157) scale(0.583333)" fill="none" stroke="#7A9AB8" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="1078" y="169" font-size="12" fill="#7A9AB8">清空统计</text>
+  </g>
+  <g id="kpi-grid" data-layout="2x2">
+  <rect x="182" y="194" width="478" height="60" rx="8" fill="#FFFFFF" stroke="#D6E9FA"/>
+  <text x="192" y="210" font-size="11" fill="#1A2B3C" font-weight="700">运行时长</text>
+  <text x="192" y="231" font-size="18" fill="#1A2B3C" font-weight="700">00:14:18</text>
+  <text x="192" y="246" font-size="10" fill="#7A9AB8">状态: 已就绪</text>
+  <rect x="670" y="194" width="478" height="60" rx="8" fill="#FFFFFF" stroke="#D6E9FA"/>
+  <text x="680" y="210" font-size="11" fill="#1A2B3C" font-weight="700">匹配触发</text>
+  <text x="680" y="231" font-size="18" fill="#1A2B3C" font-weight="700">84 次</text>
+  <text x="680" y="246" font-size="10" fill="#7A9AB8">频率: 5.9 次/分</text>
+  <rect x="182" y="262" width="478" height="60" rx="8" fill="#FFFFFF" stroke="#D6E9FA"/>
+  <text x="192" y="278" font-size="11" fill="#1A2B3C" font-weight="700">累计点击</text>
+  <text x="192" y="299" font-size="18" fill="#1A2B3C" font-weight="700">108 次</text>
+  <text x="192" y="314" font-size="10" fill="#7A9AB8">连击: 1.29 击/次</text>
+  <rect x="670" y="262" width="478" height="60" rx="8" fill="#FFFFFF" stroke="#D6E9FA"/>
+  <text x="680" y="278" font-size="11" fill="#1A2B3C" font-weight="700">扫描性能</text>
+  <text x="680" y="299" font-size="18" fill="#1A2B3C" font-weight="700">18.6 ms</text>
+  <text x="680" y="314" font-size="10" fill="#7A9AB8">速率: 53.8 轮/秒</text>
+  </g>
+  <g id="task-ranking">
+  <rect x="182" y="332" width="966" height="106" rx="8" fill="#FFFFFF" stroke="#D6E9FA"/>
+  <text x="194" y="354" font-size="13" fill="#1A2B3C" font-weight="700">任务触发排行与占比</text>
+  <text x="194" y="373" font-size="11" fill="#1A2B3C">1. 领取奖励</text>
+  <text x="1136" y="373" font-size="10" fill="#7A9AB8" text-anchor="end">48 (57%)</text>
+  <rect x="194" y="379" width="942" height="6" rx="3" fill="#EAF4FD" stroke="none"/>
+  <rect x="194" y="379" width="538.29" height="6" rx="3" fill="#2196F3" stroke="none"/>
+  <text x="194" y="396" font-size="11" fill="#1A2B3C">2. 日常副本</text>
+  <text x="1136" y="396" font-size="10" fill="#7A9AB8" text-anchor="end">24 (29%)</text>
+  <rect x="194" y="402" width="942" height="6" rx="3" fill="#EAF4FD" stroke="none"/>
+  <rect x="194" y="402" width="269.14" height="6" rx="3" fill="#2196F3" stroke="none"/>
+  <text x="194" y="419" font-size="11" fill="#1A2B3C">3. 确认弹窗</text>
+  <text x="1136" y="419" font-size="10" fill="#7A9AB8" text-anchor="end">12 (14%)</text>
+  <rect x="194" y="425" width="942" height="6" rx="3" fill="#EAF4FD" stroke="none"/>
+  <rect x="194" y="425" width="134.57" height="6" rx="3" fill="#2196F3" stroke="none"/>
+  </g>
+  <g id="trend-card">
+  <rect x="182" y="448" width="574" height="190" rx="8" fill="#FFFFFF" stroke="#D6E9FA"/>
+  <text x="194" y="470" font-size="13" fill="#1A2B3C" font-weight="700">触发频率趋势 (最近15分钟)</text>
+  <path d="M222 495.00h506" fill="none" stroke="#EAF4FD" stroke-width="1"/>
+  <text x="212" y="499" font-size="10" fill="#7A9AB8" text-anchor="end">8</text>
+  <path d="M222 529.67h506" fill="none" stroke="#EAF4FD" stroke-width="1"/>
+  <text x="212" y="533.67" font-size="10" fill="#7A9AB8" text-anchor="end">5</text>
+  <path d="M222 564.33h506" fill="none" stroke="#EAF4FD" stroke-width="1"/>
+  <text x="212" y="568.33" font-size="10" fill="#7A9AB8" text-anchor="end">3</text>
+  <path d="M222 599.00h506" fill="none" stroke="#EAF4FD" stroke-width="1"/>
+  <text x="212" y="603" font-size="10" fill="#7A9AB8" text-anchor="end">0</text>
+  <path d="M222 560L258.14 547L294.29 534L330.43 521L366.57 547L402.71 534L438.86 508L475 521L511.14 495L547.29 508L583.43 534L619.57 521L655.71 495L691.86 521L728 547L728 599H222z" fill="url(#trend-area)" stroke="none" stroke-width="0"/>
+  <path d="M222 560L258.14 547L294.29 534L330.43 521L366.57 547L402.71 534L438.86 508L475 521L511.14 495L547.29 508L583.43 534L619.57 521L655.71 495L691.86 521L728 547" fill="none" stroke="#2196F3" stroke-width="2"/>
+  <circle cx="222" cy="560" r="3" fill="#FFFFFF" stroke="#2196F3" stroke-width="2"/>
+  <circle cx="258.14" cy="547" r="3" fill="#FFFFFF" stroke="#2196F3" stroke-width="2"/>
+  <circle cx="294.29" cy="534" r="3" fill="#FFFFFF" stroke="#2196F3" stroke-width="2"/>
+  <circle cx="330.43" cy="521" r="3" fill="#FFFFFF" stroke="#2196F3" stroke-width="2"/>
+  <circle cx="366.57" cy="547" r="3" fill="#FFFFFF" stroke="#2196F3" stroke-width="2"/>
+  <circle cx="402.71" cy="534" r="3" fill="#FFFFFF" stroke="#2196F3" stroke-width="2"/>
+  <circle cx="438.86" cy="508" r="3" fill="#FFFFFF" stroke="#2196F3" stroke-width="2"/>
+  <circle cx="475" cy="521" r="3" fill="#FFFFFF" stroke="#2196F3" stroke-width="2"/>
+  <circle cx="511.14" cy="495" r="3" fill="#FFFFFF" stroke="#2196F3" stroke-width="2"/>
+  <circle cx="547.29" cy="508" r="3" fill="#FFFFFF" stroke="#2196F3" stroke-width="2"/>
+  <circle cx="583.43" cy="534" r="3" fill="#FFFFFF" stroke="#2196F3" stroke-width="2"/>
+  <circle cx="619.57" cy="521" r="3" fill="#FFFFFF" stroke="#2196F3" stroke-width="2"/>
+  <circle cx="655.71" cy="495" r="3" fill="#FFFFFF" stroke="#2196F3" stroke-width="2"/>
+  <circle cx="691.86" cy="521" r="3" fill="#FFFFFF" stroke="#2196F3" stroke-width="2"/>
+  <circle cx="728" cy="547" r="3" fill="#FFFFFF" stroke="#2196F3" stroke-width="2"/>
+  <text x="222" y="620" font-size="10" fill="#7A9AB8" text-anchor="middle">14:00</text>
+  <text x="402.71" y="620" font-size="10" fill="#7A9AB8" text-anchor="middle">14:05</text>
+  <text x="583.43" y="620" font-size="10" fill="#7A9AB8" text-anchor="middle">14:10</text>
+  <text x="728" y="620" font-size="10" fill="#7A9AB8" text-anchor="middle">14:14</text>
+  </g>
+  <g id="scatter-card" data-coordinate-space="physical">
+  <rect x="766" y="448" width="382" height="190" rx="8" fill="#FFFFFF" stroke="#D6E9FA"/>
+  <text x="778" y="470" font-size="13" fill="#1A2B3C" font-weight="700">点击分布</text>
+  <rect x="1112" y="456" width="24" height="24" rx="6" fill="#FFFFFF" stroke="#D6E9FA"/>
+  <use xlink:href="#i-maximize-2" transform="translate(1117 461) scale(0.583333)" fill="none" stroke="#7A9AB8" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="833" y="488" width="248" height="139.5" rx="8" fill="#F5FAFF" stroke="#D6E9FA"/>
+  <path d="M957 488v139.5M833 557.75h248" fill="none" stroke="#C5DFFA" stroke-width="1" stroke-dasharray="4 4"/>
+  <circle cx="855" cy="515" r="2.5" fill="#2196F3" fill-opacity=".55"/>
+  <circle cx="859" cy="519" r="2.5" fill="#2196F3" fill-opacity=".55"/>
+  <circle cx="864" cy="516" r="2.5" fill="#2196F3" fill-opacity=".55"/>
+  <circle cx="862" cy="522" r="2.5" fill="#2196F3" fill-opacity=".55"/>
+  <circle cx="870" cy="518" r="2.5" fill="#2196F3" fill-opacity=".55"/>
+  <circle cx="910" cy="584" r="2.5" fill="#2196F3" fill-opacity=".55"/>
+  <circle cx="914" cy="588" r="2.5" fill="#2196F3" fill-opacity=".55"/>
+  <circle cx="920" cy="581" r="2.5" fill="#2196F3" fill-opacity=".55"/>
+  <circle cx="925" cy="585" r="2.5" fill="#2196F3" fill-opacity=".55"/>
+  <circle cx="916" cy="591" r="2.5" fill="#2196F3" fill-opacity=".55"/>
+  <circle cx="942" cy="542" r="2.5" fill="#2196F3" fill-opacity=".55"/>
+  <circle cx="948" cy="546" r="2.5" fill="#2196F3" fill-opacity=".55"/>
+  <circle cx="953" cy="539" r="2.5" fill="#2196F3" fill-opacity=".55"/>
+  <circle cx="950" cy="549" r="2.5" fill="#2196F3" fill-opacity=".55"/>
+  <circle cx="1009" cy="534" r="2.5" fill="#2196F3" fill-opacity=".55"/>
+  <circle cx="1015" cy="530" r="2.5" fill="#2196F3" fill-opacity=".55"/>
+  <circle cx="1020" cy="535" r="2.5" fill="#2196F3" fill-opacity=".55"/>
+  <circle cx="1017" cy="541" r="2.5" fill="#2196F3" fill-opacity=".55"/>
+  <circle cx="1025" cy="538" r="2.5" fill="#2196F3" fill-opacity=".55"/>
+  <circle cx="1031" cy="589" r="2.5" fill="#2196F3" fill-opacity=".55"/>
+  <circle cx="1036" cy="591" r="2.5" fill="#2196F3" fill-opacity=".55"/>
+  <circle cx="1033" cy="594" r="2.5" fill="#2196F3" fill-opacity=".55"/>
+  <circle cx="1039" cy="587" r="2.5" fill="#2196F3" fill-opacity=".55"/>
+  <circle cx="1032" cy="592" r="7.5" fill="#43A047" fill-opacity=".27"/>
+  <circle cx="1032" cy="592" r="3.5" fill="#43A047" stroke="#FFFFFF" stroke-width="1.5"/>
+  <rect x="977" y="607" width="99" height="16" rx="3" fill="#FFFFFF" stroke="none" fill-opacity=".8"/>
+  <text x="1071" y="619" font-size="9" fill="#7A9AB8" text-anchor="end">1920×1080 视口</text>
+  </g>
+  <g id="execution-log">
+  <rect x="182" y="648" width="966" height="110" rx="8" fill="#FFFFFF" stroke="#D6E9FA"/>
+  <text x="194" y="670" font-size="13" fill="#1A2B3C" font-weight="700">最近执行流水 (最近50条)</text>
+  <rect x="1040" y="656" width="96" height="24" rx="6" fill="#FFFFFF" stroke="#D6E9FA"/>
+  <use xlink:href="#i-copy" transform="translate(1050 661) scale(0.583333)" fill="none" stroke="#7A9AB8" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="1074" y="673" font-size="11" fill="#7A9AB8">复制记录</text>
+  <text x="194" y="700" font-size="12" fill="#1A2B3C">14:14:18 触发「领取奖励」· 精度 98.2% · 落点 (1542,807) · 延迟 286ms</text>
+  <text x="194" y="722" font-size="12" fill="#1A2B3C">14:14:12 触发「确认弹窗」· 精度 96.8% · 落点 (1038,427) · 延迟 308ms</text>
+  <text x="194" y="744" font-size="12" fill="#1A2B3C">14:14:06 触发「日常副本」· 精度 95.4% · 落点 (690,765) · 延迟 414ms</text>
+  </g>
+  <path d="m1143 764 9-9m-4 9 4-4" fill="none" stroke="#B0CDE8" stroke-width="1.2"/>
+  </g>
+  <rect x="40" y="108" width="1120" height="662" rx="10" fill="none" stroke="#D6E9FA"/>
+  <text x="40" y="814" font-size="12" fill="#7A9AB8">依据桌面端本次运行视图绘制 · 散点对应物理屏幕 · 数值、曲线与分布为示例，非真实截图或性能实测</text>
 </svg>
