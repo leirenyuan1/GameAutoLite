@@ -7,25 +7,23 @@ from typing import TYPE_CHECKING
 import logging
 import math
 import os
-import time
-
-import cv2
-import mss
-import numpy as np
 
 from PyQt6.QtCore import Qt, pyqtSignal, QPropertyAnimation, QEasingCurve, QTimer, QSize
 from PyQt6.QtGui import QPixmap, QColor
 from PyQt6.QtWidgets import (
-    QApplication, QFrame, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
-    QLabel, QLineEdit, QPushButton, QCheckBox, QSlider,
-    QComboBox, QFileDialog, QGraphicsDropShadowEffect, QSizePolicy,
+    QFrame, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
+    QLabel, QLineEdit, QPushButton, QCheckBox,
+    QFileDialog, QGraphicsDropShadowEffect, QSizePolicy,
 )
 
 import image_engine
 import overlay_selector
 from config_manager import SCREENSHOTS_DIR, archive_local_image
-from pages.utils import DefaultIntValidator
-from styles.icons import IconButton, button_icon, ICON_BTN, ICON_CARD
+from pages.utils import (
+    DefaultIntValidator, NoWheelComboBox, NoWheelSlider,
+    capture_screen_region_image,
+)
+from styles.icons import IconButton, ICON_BTN, ICON_CARD
 from styles.colors import (
     CLR_ACCENT_LINE, CLR_CARD_BORDER, CLR_CARD_HEADER,
     CLR_TEXT_MAIN, CLR_TEXT_SUB, CLR_BTN_PRIMARY,
@@ -238,13 +236,12 @@ class CollapsibleTaskCard(QFrame):
         row3.setContentsMargins(0, 0, 0, 0)
         row3.addWidget(_row_label("匹配精确度:"))
 
-        self.slider = QSlider(Qt.Orientation.Horizontal)
+        self.slider = NoWheelSlider(Qt.Orientation.Horizontal)
         self.slider.setRange(50, 99)
         self.slider.setValue(90)
         # 宽度区间：宽窗口下不拉满卡片，窄窗口下也保持可拖长度
         self.slider.setMinimumWidth(200)
         self.slider.setMaximumWidth(240)
-        self.slider.wheelEvent = lambda event: event.ignore()
         self.slider.valueChanged.connect(self._on_slider_changed)
         row3.addWidget(self.slider, 1)
 
@@ -323,7 +320,7 @@ class CollapsibleTaskCard(QFrame):
         row4c = QHBoxLayout()
         row4c.addWidget(_row_label("鼠标点击行为:"))
 
-        self.combo_click_mode = QComboBox()
+        self.combo_click_mode = NoWheelComboBox()
         self.combo_click_mode.setEditable(True)
         self.combo_click_mode.addItems(["单击", "双击"])
         self.combo_click_mode.setMinimumWidth(80)
@@ -340,7 +337,6 @@ class CollapsibleTaskCard(QFrame):
                 selection-background-color: {CLR_BTN_PRIMARY}; selection-color: white;
             }}
         """)
-        self.combo_click_mode.wheelEvent = lambda event: event.ignore()
         self.combo_click_mode.currentTextChanged.connect(self._on_click_mode_changed)
         if self.combo_click_mode.lineEdit():
             self.combo_click_mode.lineEdit().editingFinished.connect(
@@ -494,6 +490,7 @@ class CollapsibleTaskCard(QFrame):
         self._expanded = True
         self.btn_arrow.set_icon("chevron-down")
         self._update_header_style()
+        start_h = self.content_widget.height() if self.content_widget.isVisible() else 0
         self.content_widget.setVisible(True)
         self.content_widget.setMaximumHeight(16777215)
 
@@ -504,7 +501,7 @@ class CollapsibleTaskCard(QFrame):
 
         anim = QPropertyAnimation(self.content_widget, b"maximumHeight", self)
         anim.setDuration(200)
-        anim.setStartValue(0)
+        anim.setStartValue(min(start_h, target_h))
         anim.setEndValue(target_h)
         anim.setEasingCurve(QEasingCurve.Type.OutCubic)
         anim.finished.connect(lambda: self.content_widget.setMaximumHeight(16777215))
@@ -556,7 +553,7 @@ class CollapsibleTaskCard(QFrame):
         if not path:
             return
         pixmap = QPixmap(path)
-        if pixmap.isNull():
+        if pixmap.isNull() or image_engine.load_template(path) is None:
             if not self._image_path:
                 self.img_preview.setPixmap(QPixmap())
                 self.img_preview.setText("无效图片")
@@ -564,7 +561,7 @@ class CollapsibleTaskCard(QFrame):
                     "border: 2px dashed #EF5350; color: #EF5350; font-size: 11px;"
                     "border-radius: 6px;"
                 )
-            self.img_preview.setToolTip(f"所选文件无法作为图片加载：{path}")
+            self.img_preview.setToolTip(f"所选文件无法作为识别模板加载（仅支持 PNG/JPG/BMP 等格式）：{path}")
             return
         archived_path = archive_local_image(
             path, default_stem="upload_img", target_dir=SCREENSHOTS_DIR
@@ -581,45 +578,14 @@ class CollapsibleTaskCard(QFrame):
 
     def _on_screenshot_capture(self) -> None:
         """通过 overlay 框选屏幕区域, 截图并保存为模板图片 (BUG-01, BUG-02, BUG-03)."""
-        main_win = self.window()
-        state = main_win.prepare_selection_mode() if main_win else None
-        if state is None:
+        save_path = capture_screen_region_image(
+            self.window(),
+            prompt="拖拽鼠标划定模板图片区域, 按 Esc 取消",
+            filename_prefix="capture",
+            save_dir=SCREENSHOTS_DIR,
+        )
+        if not save_path:
             return
-        img = None
-        try:
-            result, cropped = overlay_selector.get_region_with_image(prompt="拖拽鼠标划定模板图片区域, 按 Esc 取消")
-            if result is not None:
-                if cropped is not None:
-                    img = cropped
-                else:
-                    QApplication.processEvents()
-                    time.sleep(0.05)
-                    x, y, w, h = result
-                    try:
-                        with mss.mss() as sct:
-                            monitor = {"top": y, "left": x, "width": w, "height": h}
-                            sct_img = sct.grab(monitor)
-                            img = np.ascontiguousarray(np.array(sct_img)[:, :, :3])
-                    except Exception as e:
-                        logger.error(f"截图捕获失败: {e}")
-        finally:
-            if main_win and state:
-                main_win.restore_after_selection(state)
-
-        if img is None:
-            return
-
-        # 保存到 exe/脚本所在目录的 screenshots 子目录
-        save_dir = SCREENSHOTS_DIR
-        os.makedirs(save_dir, exist_ok=True)
-        timestamp = int(time.time() * 1000)
-        save_path = os.path.join(save_dir, f"capture_{timestamp}.png")
-        # imwrite 不支持中文路径，改用 imencode + tofile（numpy 原生写入支持中文）
-        success, encoded = cv2.imencode(".png", img)
-        if not success:
-            logger.error("截图编码失败")
-            return
-        encoded.tofile(save_path)
 
         self._image_path = save_path
         pixmap = QPixmap(save_path)
@@ -629,6 +595,7 @@ class CollapsibleTaskCard(QFrame):
         self.img_preview.setStyleSheet(
             f"border: 1px solid {CLR_CARD_BORDER}; border-radius: 6px;"
         )
+        self.img_preview.setToolTip("")
         self._update_image_warning()
 
     def _on_click_on_match_changed(self, checked: bool) -> None:
@@ -734,7 +701,7 @@ class CollapsibleTaskCard(QFrame):
     def _on_set_region(self) -> None:
         """设定点击区域 (BUG-01, BUG-02, BUG-03)."""
         main_win = self.window()
-        state = main_win.prepare_selection_mode() if main_win else None
+        state = main_win.prepare_selection_mode() if main_win and hasattr(main_win, "prepare_selection_mode") else None
         if state is None:
             return
         try:
@@ -743,7 +710,7 @@ class CollapsibleTaskCard(QFrame):
             else:
                 result = overlay_selector.get_region()
         finally:
-            if main_win and state:
+            if main_win and state and hasattr(main_win, "restore_after_selection"):
                 main_win.restore_after_selection(state)
         if self._multi_region:
             if result:  # 非空列表
@@ -956,7 +923,7 @@ class CollapsibleTaskCard(QFrame):
     def _reset_test_button(self) -> None:
         self.btn_test.set_icon("target", CLR_TEXT_MAIN, CLR_BTN_PRIMARY)
         self.btn_test.setText("测试识别")
-        self.btn_test.setStyleSheet(get_secondary_btn_qss(padding="6px 8px", hover_border="#B0CDE8"))
+        self.btn_test.setStyleSheet(get_secondary_btn_qss(padding="6px 8px", hover_border=CLR_BTN_PRIMARY))
 
     def _set_test_btn_warning(self, text: str) -> None:
         self.btn_test.set_icon("alert-triangle", "#F57C00", "#E65100")
@@ -1000,13 +967,13 @@ class CollapsibleTaskCard(QFrame):
         self.close_highlight_overlay()
 
         try:
-            if not self._image_path or not os.path.exists(self._image_path):
+            if not self._image_path or not os.path.isfile(self._image_path):
                 self._set_test_btn_warning("未设图片")
                 return
 
             template = image_engine.load_template(self._image_path)
             if template is None:
-                self._set_test_btn_warning("未设图片")
+                self._set_test_btn_warning("无效图片")
                 return
 
             # 尺寸预检 (P2-B)
@@ -1018,7 +985,7 @@ class CollapsibleTaskCard(QFrame):
                     return
 
             main_win = self.window()
-            state = main_win.prepare_selection_mode() if main_win else None
+            state = main_win.prepare_selection_mode() if main_win and hasattr(main_win, "prepare_selection_mode") else None
             if state is None:
                 return
             match_res = None
@@ -1032,7 +999,7 @@ class CollapsibleTaskCard(QFrame):
                 self._set_test_btn_warning("识别失败")
                 return
             finally:
-                if main_win and state:
+                if main_win and state and hasattr(main_win, "restore_after_selection"):
                     main_win.restore_after_selection(state)
 
             threshold = self.slider.value() / 100.0
@@ -1078,13 +1045,13 @@ class CollapsibleTaskCard(QFrame):
     def _on_set_roi(self) -> None:
         """限定图像识别范围 ROI."""
         main_win = self.window()
-        state = main_win.prepare_selection_mode() if main_win else None
+        state = main_win.prepare_selection_mode() if main_win and hasattr(main_win, "prepare_selection_mode") else None
         if state is None:
             return
         try:
             result = overlay_selector.get_region(prompt="拖拽鼠标划定【图像识别范围】, 按 Esc 取消")
         finally:
-            if main_win and state:
+            if main_win and state and hasattr(main_win, "restore_after_selection"):
                 main_win.restore_after_selection(state)
         if result is not None:
             x, y, w, h = result
@@ -1119,7 +1086,7 @@ class CollapsibleTaskCard(QFrame):
         """任务是否配置完整: 已勾选启用 + 有图片 + 有区域(或勾选了跟随识别图)."""
         if not self.chk_enabled.isChecked():
             return False
-        has_image = bool(self._image_path and os.path.exists(self._image_path))
+        has_image = bool(self._image_path and os.path.isfile(self._image_path))
         if self._click_on_match:
             return has_image
         if self._multi_region:
@@ -1230,6 +1197,11 @@ class CollapsibleTaskCard(QFrame):
                     self.label_region.setStyleSheet(
                         f"color: {CLR_TEXT_MAIN}; font-weight: bold; font-size: 12px;"
                     )
+                else:
+                    self._region = None
+                    if not data.get("multi_region", False):
+                        self.label_region.setText("未设定")
+                        self.label_region.setStyleSheet(f"color: {CLR_TEXT_SUB}; font-size: 12px;")
             except (ValueError, TypeError):
                 self._region = None
                 if not data.get("multi_region", False):
@@ -1309,10 +1281,4 @@ class CollapsibleTaskCard(QFrame):
             self.combo_click_mode.setCurrentText(str(click_count))
         # 统一调用校验与钳制，确保 _click_count 与延迟/冷却数值 100% 合法（移除原末尾未校验的 self._click_count = click_count）
         self.validate_inputs()
-
-
-
-# ============================================================
-# 主窗口
-# ============================================================
 

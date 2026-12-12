@@ -2,18 +2,18 @@
 from __future__ import annotations
 from typing import TYPE_CHECKING
 
-from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QPixmap, QImage, QIntValidator
+from PyQt6.QtCore import Qt, QTimer
+from PyQt6.QtGui import QPixmap, QImage
 from PyQt6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QPushButton,
-    QCheckBox, QLineEdit, QFrame, QScrollArea, QComboBox,
+    QApplication, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QPushButton,
+    QCheckBox, QFrame, QScrollArea,
 )
 
 from styles.colors import (
     CLR_TEXT_MAIN, CLR_TEXT_SUB, CLR_CARD_BG, CLR_CARD_BORDER,
     CLR_BTN_PRIMARY, CLR_CONTENT_BG,
 )
-from pages.utils import make_settings_card
+from pages.utils import NoWheelComboBox, make_settings_card
 
 if TYPE_CHECKING:
     from main_window import MainWindow
@@ -30,6 +30,9 @@ class RemoteMonitorPage(QWidget):
         self._port = None
         self._token = None  # 本次服务启动的访问令牌（每次启动随机, 不持久化）
         self._current_url = ""  # 真实 URL 缓存 (BUG-13)
+        self._copy_btn_timer = QTimer(self)
+        self._copy_btn_timer.setSingleShot(True)
+        self._copy_btn_timer.timeout.connect(self._restore_copy_btn)
         self._setup_ui()
 
     def _setup_ui(self) -> None:
@@ -158,9 +161,8 @@ class RemoteMonitorPage(QWidget):
         
         self.label_ip = QLabel("—")
         self.label_ip.setStyleSheet(f"color: {CLR_TEXT_MAIN}; font-weight: bold;")
-        self.combo_ip = QComboBox()
+        self.combo_ip = NoWheelComboBox()
         self.combo_ip.setFixedWidth(160)
-        self.combo_ip.wheelEvent = lambda event: event.ignore()
         self.combo_ip.setStyleSheet(f"""
             QComboBox {{
                 background: {CLR_CARD_BG}; border: 1px solid {CLR_CARD_BORDER};
@@ -316,26 +318,33 @@ class RemoteMonitorPage(QWidget):
                 raise RuntimeError("QImage加载PNG数据失败")
             pixmap = QPixmap.fromImage(qimg)
             
+            self.qrcode_label.setWordWrap(False)
+            self.qrcode_label.setStyleSheet(
+                f"border: 1px solid {CLR_CARD_BORDER}; border-radius: 6px;"
+            )
             self.qrcode_label.setPixmap(pixmap.scaled(
                 200, 200, Qt.AspectRatioMode.KeepAspectRatio,
                 Qt.TransformationMode.SmoothTransformation
             ))
         except Exception:
             # 二维码生成失败时，显示文字URL供用户手动输入
+            self.qrcode_label.setPixmap(QPixmap())
+            self.qrcode_label.setWordWrap(True)
             self.qrcode_label.setText(url)
-            self.qrcode_label.setStyleSheet("font-size: 10px; color: #666; word-break: break-all;")
+            self.qrcode_label.setStyleSheet(
+                f"border: 1px solid {CLR_CARD_BORDER}; border-radius: 6px; padding: 8px; font-size: 10px; color: #666;"
+            )
+
+    def _restore_copy_btn(self):
+        self.btn_copy.setText("复制链接")
+        self.btn_copy.setEnabled(True)
 
     def _copy_link(self):
         """复制链接到剪贴板 (BUG-13: 防 URL 篡改，保持标签文字不变)"""
         if not self._current_url:
             return
-        from PyQt6.QtWidgets import QApplication
-        from PyQt6.QtCore import QTimer
         clipboard = QApplication.clipboard()
         clipboard.setText(self._current_url)
         self.btn_copy.setText("已复制")
         self.btn_copy.setEnabled(False)
-        QTimer.singleShot(1500, lambda: (
-            self.btn_copy.setText("复制链接"),
-            self.btn_copy.setEnabled(True)
-        ))
+        self._copy_btn_timer.start(1500)

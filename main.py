@@ -23,18 +23,21 @@ def _acquire_single_instance():
     注意: 必须在提权块之后调用（先提权, 提权重启的新进程再上加锁, 防止自撞锁）.
     """
     global _instance_mutex_handle
-    kernel32 = ctypes.windll.kernel32
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_bool, ctypes.c_wchar_p]
     kernel32.CreateMutexW.restype = ctypes.c_void_p
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
     handle = kernel32.CreateMutexW(
         None, False, "Local\\GameAutoLite_SingleInstance")
-    err = kernel32.GetLastError()  # 必须在 CreateMutexW 后立即读取
+    err = ctypes.get_last_error()  # 必须在 CreateMutexW 后立即读取
     if not handle:
         logger.warning("创建单实例互斥体失败, 放行本次启动")
         return True
-    _instance_mutex_handle = handle
     if err == 183:  # ERROR_ALREADY_EXISTS
+        kernel32.CloseHandle(handle)
         logger.warning("检测到已运行实例, 拒绝本次启动")
         return False
+    _instance_mutex_handle = handle
     return True
 
 
@@ -47,16 +50,27 @@ def main():
 
     # 尝试以管理员权限运行（keyboard 库全局热键需要）
     if "--admin" not in sys.argv and sys.platform == "win32":
+        is_admin = False
         try:
-            script = '"' + sys.argv[0] + '"'
-            params = script + " --admin"
-            h = ctypes.windll.shell32.ShellExecuteW(
-                None, "runas", sys.executable, params, None, 1
-            )
-            if h > 32:
-                sys.exit(0)
+            is_admin = bool(ctypes.windll.shell32.IsUserAnAdmin())
         except Exception:
             pass
+        if not is_admin:
+            try:
+                if getattr(sys, "frozen", False):
+                    params = "--admin"
+                else:
+                    script = '"' + os.path.abspath(sys.argv[0]) + '"'
+                    params = script + " --admin"
+                shell32 = ctypes.windll.shell32
+                shell32.ShellExecuteW.restype = ctypes.c_void_p
+                h = shell32.ShellExecuteW(
+                    None, "runas", sys.executable, params, None, 1
+                )
+                if (h or 0) > 32:
+                    sys.exit(0)
+            except Exception:
+                pass
 
     # ---- 单实例锁（必须放在提权块之后, 防提权重启自撞锁）----
     if sys.platform == "win32" and _acquire_single_instance() is False:

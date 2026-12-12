@@ -49,16 +49,17 @@ def take_screenshot() -> np.ndarray:
     """
     使用 mss 截取全屏, 返回 BGR 格式的 numpy 数组.
     基于 TLS 缓存复用 mss 实例; 若捕获异常, 自动关闭句柄并重建重试一次;
-    若重试仍然失败, 则安全回退至 pyautogui.screenshot() 兜底 (FEAT-05).
+    若重试仍然失败, 则安全回退至 PIL.ImageGrab.grab() 兜底 (FEAT-05).
     """
     def _grab() -> np.ndarray:
         sct = _get_thread_sct()
         monitor = sct.monitors[1]
         sct_img = sct.grab(monitor)
-        img = np.array(sct_img)
-        # mss 返回 BGRA 格式, 丢弃 alpha 通道, 保留 BGR
-        # ascontiguousarray 确保内存连续, 防止 OpenCV 底层崩溃
-        return np.ascontiguousarray(img[:, :, :3])
+        # 直接基于底层 BGRA 缓冲区单次转换出连续 BGR 数组，避免双重整屏拷贝
+        bgra = np.frombuffer(sct_img.bgra, dtype=np.uint8).reshape(
+            sct_img.height, sct_img.width, 4
+        )
+        return cv2.cvtColor(bgra, cv2.COLOR_BGRA2BGR)
 
     try:
         return _grab()
@@ -68,16 +69,16 @@ def take_screenshot() -> np.ndarray:
         try:
             return _grab()
         except Exception as e2:
-            logger.warning(f"mss 重建重试仍失败, 降级至 pyautogui: {e2}")
+            logger.warning(f"mss 重建重试仍失败, 降级至 PIL.ImageGrab: {e2}")
             try:
-                import pyautogui
-                pil_img = pyautogui.screenshot()
+                from PIL import ImageGrab
+                pil_img = ImageGrab.grab()
                 img = np.array(pil_img)
                 img = cv2.cvtColor(img, cv2.COLOR_RGB2BGR)
                 return np.ascontiguousarray(img)
             except Exception as e3:
-                logger.error(f"pyautogui fallback 也失败了: {e3}")
-                raise RuntimeError("无法截取屏幕: mss 和 pyautogui 均失败") from e3
+                logger.error(f"PIL.ImageGrab fallback 也失败了: {e3}")
+                raise RuntimeError("无法截取屏幕: mss 和 PIL.ImageGrab 均失败") from e3
 
 
 def load_template(image_path: str) -> np.ndarray | None:

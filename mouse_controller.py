@@ -27,17 +27,19 @@ logger = logging.getLogger(__name__)
 @contextmanager
 def _high_res_timer():
     """临时开启 Windows 1ms 高精度多媒体定时器，确保贝塞尔采样帧率跑满不跳帧."""
+    acquired = False
     try:
-        ctypes.windll.winmm.timeBeginPeriod(1)
+        acquired = (ctypes.windll.winmm.timeBeginPeriod(1) == 0)
     except Exception:
         pass
     try:
         yield
     finally:
-        try:
-            ctypes.windll.winmm.timeEndPeriod(1)
-        except Exception:
-            pass
+        if acquired:
+            try:
+                ctypes.windll.winmm.timeEndPeriod(1)
+            except Exception:
+                pass
 
 
 def _real_click(speed: float = 1.0) -> bool:

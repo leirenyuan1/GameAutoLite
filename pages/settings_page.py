@@ -3,19 +3,21 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtGui import QIntValidator
 from PyQt6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
-    QCheckBox, QSlider, QComboBox, QLineEdit, QFrame, QScrollArea,
+    QWidget, QVBoxLayout, QHBoxLayout, QLabel,
+    QCheckBox, QLineEdit, QFrame, QScrollArea,
     QSizePolicy, QDialog,
 )
 
 from styles.colors import (
-    CLR_TEXT_MAIN, CLR_TEXT_SUB, CLR_CARD_BG, CLR_CARD_BORDER,
+    CLR_TEXT_MAIN, CLR_TEXT_SUB, CLR_CARD_BORDER,
     CLR_BTN_PRIMARY,
 )
 from styles.icons import IconButton, ICON_BTN
-from pages.utils import make_settings_card, DefaultIntValidator
+from pages.utils import (
+    DefaultIntValidator, NoWheelComboBox, NoWheelSlider,
+    make_settings_card, safe_int,
+)
 
 if TYPE_CHECKING:
     from main_window import MainWindow
@@ -119,7 +121,7 @@ class SettingsPage(QWidget):
         lbl_move.setStyleSheet(f"color: {CLR_TEXT_MAIN}; font-size: 12px;")
         speed_row.addWidget(lbl_move)
 
-        self.combo_move_speed = QComboBox()
+        self.combo_move_speed = NoWheelComboBox()
         self.combo_move_speed.addItems(speed_options)
         self.combo_move_speed.setCurrentIndex(2)
         self.combo_move_speed.setMinimumWidth(80)
@@ -127,7 +129,6 @@ class SettingsPage(QWidget):
         self.combo_move_speed.setSizePolicy(
             QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed
         )
-        self.combo_move_speed.wheelEvent = lambda event: event.ignore()
         # ComboBox 样式保持不变，必须保留
         self.combo_move_speed.setStyleSheet(f"""
             QComboBox {{ background: white; border: 1px solid {CLR_CARD_BORDER};
@@ -144,7 +145,7 @@ class SettingsPage(QWidget):
         lbl_click.setStyleSheet(f"color: {CLR_TEXT_MAIN}; font-size: 12px;")
         speed_row.addWidget(lbl_click)
 
-        self.combo_click_speed = QComboBox()
+        self.combo_click_speed = NoWheelComboBox()
         self.combo_click_speed.addItems(speed_options)
         self.combo_click_speed.setCurrentIndex(2)
         self.combo_click_speed.setMinimumWidth(80)
@@ -152,7 +153,6 @@ class SettingsPage(QWidget):
         self.combo_click_speed.setSizePolicy(
             QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed
         )
-        self.combo_click_speed.wheelEvent = lambda event: event.ignore()
         # ComboBox 样式保持不变，必须保留
         self.combo_click_speed.setStyleSheet(f"""
             QComboBox {{ background: white; border: 1px solid {CLR_CARD_BORDER};
@@ -194,6 +194,9 @@ class SettingsPage(QWidget):
                 border-radius: 4px; color: {CLR_TEXT_SUB}; font-size: 12px;
             }}
             QPushButton:hover {{ border-color: {CLR_BTN_PRIMARY}; color: {CLR_BTN_PRIMARY}; }}
+            QPushButton:disabled {{
+                background: #F0F4F8; color: #B0C4D4; border-color: {CLR_CARD_BORDER};
+            }}
         """)
         self._btn_add_hotkey.clicked.connect(self._on_add_hotkey)
         hotkey_layout.addWidget(self._btn_add_hotkey)
@@ -247,12 +250,11 @@ class SettingsPage(QWidget):
         lbl_opacity.setStyleSheet(f"color: {CLR_TEXT_MAIN}; font-size: 13px;")
         opacity_row.addWidget(lbl_opacity)
 
-        self.slider_opacity = QSlider(Qt.Orientation.Horizontal)
+        self.slider_opacity = NoWheelSlider(Qt.Orientation.Horizontal)
         self.slider_opacity.setRange(30, 100)
         self.slider_opacity.setValue(100)
         self.slider_opacity.setSingleStep(5)
         self.slider_opacity.setPageStep(5)
-        self.slider_opacity.wheelEvent = lambda event: event.ignore()  # 禁用滚轮调整滑块
         self.slider_opacity.valueChanged.connect(self._main_win._on_opacity_changed)
         self.slider_opacity.setStyleSheet(f"""
             QSlider::groove:horizontal {{
@@ -329,15 +331,22 @@ class SettingsPage(QWidget):
     # ---- 快捷键管理 ----
 
     def populate_hotkeys(self, hotkeys: list[dict]) -> None:
-        """用配置数据填充快捷键列表 UI。"""
+        """用配置数据填充快捷键列表 UI（统一小写归一化并去重）。"""
         if not isinstance(hotkeys, list):
             hotkeys = []
         norm = []
+        seen: set[str] = set()
         for h in hotkeys:
-            if isinstance(h, dict) and "key" in h:
-                norm.append(h)
-            elif isinstance(h, str) and h:
-                norm.append({"key": h, "enabled": True})
+            if isinstance(h, dict) and isinstance(h.get("key"), str):
+                key = h["key"].strip().lower()
+                if key and key not in seen:
+                    seen.add(key)
+                    norm.append({"key": key, "enabled": bool(h.get("enabled", True))})
+            elif isinstance(h, str) and h.strip():
+                key = h.strip().lower()
+                if key not in seen:
+                    seen.add(key)
+                    norm.append({"key": key, "enabled": True})
         self._hotkeys = norm
         self._rebuild_hotkey_list()
 
@@ -349,19 +358,23 @@ class SettingsPage(QWidget):
             if item.widget():
                 item.widget().setParent(None)
         self._hotkey_rows: list[QWidget] = []
-        # 为每条快捷键创建一行
+        # 为每条快捷键创建一行，并同步添加按钮启用态
         enabled = self.chk_hotkeys_enabled.isChecked()
         for hotkey in self._hotkeys:
             row = self._create_hotkey_row(hotkey)
             row.setEnabled(enabled)
             self._hotkey_list_layout.addWidget(row)
             self._hotkey_rows.append(row)
+        if hasattr(self, "_btn_add_hotkey"):
+            self._btn_add_hotkey.setEnabled(enabled)
 
     def _set_hotkey_list_enabled(self, enabled: bool) -> None:
-        """启用/禁用整个快捷键列表。"""
+        """启用/禁用整个快捷键列表与添加按钮。"""
         if hasattr(self, "_hotkey_rows"):
             for row in self._hotkey_rows:
                 row.setEnabled(enabled)
+        if hasattr(self, "_btn_add_hotkey"):
+            self._btn_add_hotkey.setEnabled(enabled)
 
     def _create_hotkey_row(self, hotkey: dict) -> QWidget:
         """创建单条快捷键的 UI 行。"""
@@ -416,9 +429,10 @@ class SettingsPage(QWidget):
         self.hotkeys_changed.emit(self._hotkeys)
 
     def _on_hotkey_toggled(self, key: str, checked: bool) -> None:
-        """单个快捷键启用/禁用。"""
+        """单个快捷键启用/禁用（忽略大小写匹配）。"""
+        norm_key = key.strip().lower()
         for h in self._hotkeys:
-            if h["key"] == key:
+            if isinstance(h.get("key"), str) and h["key"].strip().lower() == norm_key:
                 h["enabled"] = checked
                 break
         self.hotkeys_changed.emit(self._hotkeys)
@@ -426,18 +440,23 @@ class SettingsPage(QWidget):
     def _on_add_hotkey(self) -> None:
         """添加快捷键。"""
         from widgets.hotkey_capture_dialog import HotkeyCaptureDialog
-        existing = [h["key"] for h in self._hotkeys]
+        existing = [h["key"].strip().lower() for h in self._hotkeys if isinstance(h.get("key"), str)]
         dlg = HotkeyCaptureDialog(existing_keys=existing, parent=self)
         if dlg.exec() == QDialog.DialogCode.Accepted:
-            key = dlg.get_hotkey_string()
-            self._hotkeys.append({"key": key, "enabled": True})
-            self._rebuild_hotkey_list()
-            self.hotkeys_changed.emit(self._hotkeys)
+            key = dlg.get_hotkey_string().strip().lower()
+            if key and key not in existing:
+                self._hotkeys.append({"key": key, "enabled": True})
+                self._rebuild_hotkey_list()
+                self.hotkeys_changed.emit(self._hotkeys)
 
     def _on_remove_hotkey(self, key: str) -> None:
-        """删除快捷键。"""
+        """删除快捷键（忽略大小写匹配）。"""
+        norm_key = key.strip().lower()
         # 使用[:]原地修改，保持与 _global_settings["hotkeys"] 的共享引用
-        self._hotkeys[:] = [h for h in self._hotkeys if h["key"] != key]
+        self._hotkeys[:] = [
+            h for h in self._hotkeys
+            if not (isinstance(h.get("key"), str) and h["key"].strip().lower() == norm_key)
+        ]
         self._rebuild_hotkey_list()
         self.hotkeys_changed.emit(self._hotkeys)
 
@@ -447,18 +466,10 @@ class SettingsPage(QWidget):
         if not isinstance(global_settings, dict):
             return
 
-        def _safe_int(value, default: int) -> int:
-            if isinstance(value, bool) or value is None:
-                return default
-            try:
-                return int(value)
-            except (ValueError, TypeError, OverflowError):
-                return default
-
         speed_options = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
         move_index = self.combo_move_speed.currentIndex()
         click_index = self.combo_click_speed.currentIndex()
-        scan_value = _safe_int(self.edit_scan_interval.text(), 200)
+        scan_value = safe_int(self.edit_scan_interval.text(), 200)
         global_settings.update({
             "scan_interval": max(0, min(10000, scan_value)),
             "move_speed": speed_options[move_index] if 0 <= move_index < len(speed_options) else 1.0,
@@ -472,7 +483,7 @@ class SettingsPage(QWidget):
             "hotkeys_enabled": bool(self.chk_hotkeys_enabled.isChecked()),
             "hotkeys": [
                 {
-                    "key": item.get("key", "").strip(),
+                    "key": item.get("key", "").strip().lower(),
                     "enabled": bool(item.get("enabled", True)),
                 }
                 for item in self._hotkeys
@@ -487,36 +498,31 @@ class SettingsPage(QWidget):
         if not isinstance(global_settings, dict):
             return
 
-        def _safe_int(value, default: int) -> int:
-            if isinstance(value, bool) or value is None:
-                return default
-            try:
-                return int(value)
-            except (ValueError, TypeError, OverflowError):
-                return default
-
-        # 兼容旧版 f8_enabled、字典映射、字符串列表和字典列表。
+        # 兼容旧版 f8_enabled、字典映射、字符串列表和字典列表（统一小写并去重）。
         raw_hotkeys = global_settings.get("hotkeys")
         normalized_hotkeys: list[dict] = []
+        seen_keys: set[str] = set()
+
+        def _append_hk(raw_k, enabled_flag: bool = True) -> None:
+            if isinstance(raw_k, str):
+                k = raw_k.strip().lower()
+                if k and k not in seen_keys:
+                    seen_keys.add(k)
+                    normalized_hotkeys.append({"key": k, "enabled": bool(enabled_flag)})
+
         if isinstance(raw_hotkeys, dict):
             for key in raw_hotkeys.values():
-                if isinstance(key, str) and key.strip():
-                    normalized_hotkeys.append({"key": key.strip(), "enabled": True})
+                _append_hk(key, True)
         elif isinstance(raw_hotkeys, list):
             for item in raw_hotkeys:
                 if isinstance(item, dict):
-                    key = item.get("key")
-                    if isinstance(key, str) and key.strip():
-                        normalized_hotkeys.append({
-                            "key": key.strip(),
-                            "enabled": bool(item.get("enabled", True)),
-                        })
-                elif isinstance(item, str) and item.strip():
-                    normalized_hotkeys.append({"key": item.strip(), "enabled": True})
-        elif isinstance(raw_hotkeys, str) and raw_hotkeys.strip():
-            normalized_hotkeys.append({"key": raw_hotkeys.strip(), "enabled": True})
+                    _append_hk(item.get("key"), item.get("enabled", True))
+                elif isinstance(item, str):
+                    _append_hk(item, True)
+        elif isinstance(raw_hotkeys, str):
+            _append_hk(raw_hotkeys, True)
         elif global_settings.get("f8_enabled", True):
-            normalized_hotkeys.append({"key": "f8", "enabled": True})
+            _append_hk("f8", True)
         global_settings["hotkeys"] = normalized_hotkeys
 
         raw_hk_enabled = global_settings.get("hotkeys_enabled", True)
@@ -539,7 +545,7 @@ class SettingsPage(QWidget):
         _set_checked(self.chk_floating_disabled, global_settings.get("floating_disabled", False))
 
         raw_opacity = global_settings.get("floating_opacity")
-        opacity_value = _safe_int(raw_opacity, 100)
+        opacity_value = safe_int(raw_opacity, 100)
         self.slider_opacity.blockSignals(True)
         self.slider_opacity.setValue(max(self.slider_opacity.minimum(), min(self.slider_opacity.maximum(), opacity_value)))
         self.slider_opacity.blockSignals(False)
@@ -558,7 +564,7 @@ class SettingsPage(QWidget):
         self.chk_floating_disabled.setEnabled(any_on)
 
         raw_scan = global_settings.get("scan_interval")
-        scan_value = _safe_int(raw_scan, 200)
+        scan_value = safe_int(raw_scan, 200)
         self.edit_scan_interval.setText(str(max(0, min(10000, scan_value))))
 
         speed_options = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]

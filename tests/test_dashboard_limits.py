@@ -1,15 +1,17 @@
 """第二阶段看板限高、全量明细和弹窗生命周期隔离回归。"""
 import os
-import tempfile
 import unittest
-from contextlib import ExitStack
-from importlib import import_module
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 os.environ['QT_QPA_PLATFORM'] = 'offscreen'
 from PyQt6.QtCore import Qt, QCoreApplication, QEvent, QPoint
-from PyQt6.QtGui import QColor, QFontMetrics, QImage
+from PyQt6.QtGui import QColor, QFontMetrics
 from PyQt6.QtWidgets import QApplication, QLabel, QProgressBar, QToolTip
+
+try:
+    from _test_helpers import setup_isolated_env
+except ImportError:
+    from tests._test_helpers import setup_isolated_env
 
 
 class DashboardLimitsTests(unittest.TestCase):
@@ -18,24 +20,7 @@ class DashboardLimitsTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self):
-        self.stack = ExitStack()
-        self.addCleanup(self.stack.close)
-        tmp = self.stack.enter_context(tempfile.TemporaryDirectory(prefix='gal_dashboard_test_'))
-        import config_manager
-        replacements = dict(CONFIG_FILE=os.path.join(tmp, 'config.json'),
-                            SCREENSHOTS_DIR=os.path.join(tmp, 'screenshots'),
-                            load_config=Mock(return_value=None), save_config=Mock())
-        for name, value in replacements.items():
-            self.stack.enter_context(patch.object(config_manager, name, value))
-        from hotkey_manager import HotkeyManager
-        for name, value in dict(register_all=[], unregister_all=None, add_hotkey=True,
-                                remove_hotkey=None).items():
-            self.stack.enter_context(patch.object(HotkeyManager, name, return_value=value))
-        for name in ('pages.stop_conditions_page', 'widgets.task_card', 'main_window'):
-            module = import_module(name)
-            for field, value in replacements.items():
-                if hasattr(module, field):
-                    self.stack.enter_context(patch.object(module, field, value))
+        self.stack, _, _, _ = setup_isolated_env(self, prefix='gal_dashboard_test_')
         from pages.dashboard_page import DashboardPage
         self.d = DashboardPage()
 
@@ -207,6 +192,24 @@ class DashboardLimitsTests(unittest.TestCase):
                 self.assertEqual(border, QColor('#D6E9FA'))
                 QToolTip.hideText()
                 self.app.processEvents()
+
+    def test_history_switch_keeps_50ms_debounce_copy_empty_and_reload_resets_task_stats(self):
+        from PyQt6.QtWidgets import QPushButton
+
+        self.assertEqual(self.d._hist_resize_timer.interval(), 50)
+        self.d._on_mode_switched('history')
+        self.assertEqual(self.d._hist_resize_timer.interval(), 50)
+
+        QApplication.clipboard().setText('keep-existing-clipboard')
+        dummy_btn = QPushButton('复制记录', self.d)
+        self.d._on_copy_logs_clicked(dummy_btn)
+        self.assertEqual(QApplication.clipboard().text(), 'keep-existing-clipboard')
+        self.assertEqual(dummy_btn.text(), '暂无记录')
+
+        self.d.load_stats_history({'total_matches': 3, 'task_stats': {'A': {'matches': 3, 'clicks': 3, 'total_score': 270.0}}})
+        self.assertIn('A', self.d._history['task_stats'])
+        self.d.load_stats_history({'total_matches': 0})
+        self.assertEqual(self.d._history['task_stats'], {})
 
 
 if __name__ == '__main__':

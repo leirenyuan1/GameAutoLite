@@ -154,6 +154,33 @@ class RemoteServerTests(unittest.TestCase):
         self.assertLess(remote_server._ip_priority("192.168.1.10"), remote_server._ip_priority("100.80.1.2"))
         self.assertLess(remote_server._ip_priority("100.80.1.2"), remote_server._ip_priority("198.18.0.1"))
 
+    def test_socket_timeout_port_reuse_and_query_action_parsing(self):
+        import sys
+        import remote_server
+
+        if sys.platform == "win32":
+            self.assertFalse(remote_server.RemoteHTTPServer.allow_reuse_address)
+
+        timeouts = []
+
+        class _TimedFakeRequest(_FakeRequest):
+            def settimeout(self, val):
+                timeouts.append(val)
+
+        raw_req = b"GET /ping HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n"
+        req = _TimedFakeRequest(raw_req)
+        remote_server.StatusHandler(req, ("127.0.0.1", 54322), self.fake_server)
+        self.assertEqual(timeouts, [10.0])
+
+        with patch.object(remote_server.QMetaObject, "invokeMethod"):
+            code, _, raw = self._dispatch(
+                "/toggle?foo=1&action=stop",
+                method="POST",
+                headers={"X-Auth-Token": "secret-token-123"},
+            )
+            self.assertEqual(code, 200)
+            self.assertEqual(json.loads(raw.decode("utf-8"))["action"], "stop")
+
 
 if __name__ == "__main__":
     unittest.main()

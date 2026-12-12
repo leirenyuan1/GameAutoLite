@@ -158,6 +158,115 @@ class EngineAndMouseTests(unittest.TestCase):
 
         self.assertEqual(mock_load.call_count, 1)
 
+    def test_engine_failed_click_counts_scan_once_without_delay_cost_pollution(self):
+        from engine import EngineThread
+
+        fake_frame = np.zeros((100, 100, 3), dtype=np.uint8)
+        fake_tpl = np.zeros((10, 10, 3), dtype=np.uint8)
+        cfg = {
+            "name": "点击失败任务",
+            "image_path": "fake_tpl.png",
+            "threshold": 80,
+            "search_region": None,
+            "region": [10, 10, 20, 20],
+            "click_on_match": False,
+            "multi_region": False,
+            "regions": [],
+            "click_count": 1,
+            "delay_min": 80,
+            "delay_max": 80,
+            "cooldown_min": 0,
+            "cooldown_max": 0,
+        }
+        sc = {
+            "enabled": False,
+            "image_match_stop": {"enabled": True, "image_path": "unused_stop.png", "threshold": 90},
+        }
+        eng = EngineThread([cfg], scan_interval=0, stop_conditions=sc, run_id=11)
+        stats_pkts = []
+        eng.stats_updated.connect(stats_pkts.append)
+
+        def fail_click_and_stop(*_args, **_kwargs):
+            # 模拟底层点击失败，在首帧末尾停止，避免进入第二帧
+            return []
+
+        frame_calls = 0
+
+        def one_frame_shot():
+            nonlocal frame_calls
+            frame_calls += 1
+            if frame_calls > 1:
+                eng.stop()
+            return fake_frame
+
+        loaded_paths = []
+
+        def fake_load(p):
+            loaded_paths.append(p)
+            return fake_tpl
+
+        with patch("image_engine.take_screenshot", side_effect=one_frame_shot), \
+             patch("image_engine.load_template", side_effect=fake_load), \
+             patch("image_engine.find_template_with_score", return_value=(10, 10, 10, 10, 0.95)), \
+             patch("mouse_controller.click_in_region", side_effect=fail_click_and_stop):
+            eng.run()
+
+        # 总开关关闭时不得预加载条件三停止图
+        self.assertNotIn("unused_stop.png", loaded_paths)
+        total_scans = sum(p["scan_delta"] for p in stats_pkts) + eng.final_stats_delta.get("scan_delta", 0)
+        total_cost = sum(p["scan_cost_delta_ms"] for p in stats_pkts) + eng.final_stats_delta.get("scan_cost_delta_ms", 0.0)
+        # 首帧点击失败后未重复计次（仅计 1 次），且扫描耗时不含 80ms 延迟
+        self.assertEqual(total_scans, 1)
+        self.assertLess(total_cost, 60.0)
+
+    def test_engine_zero_cooldown_skips_cooldown_state_and_safe_cond1_count(self):
+        from engine import EngineThread
+
+        fake_frame = np.zeros((100, 100, 3), dtype=np.uint8)
+        fake_tpl = np.zeros((10, 10, 3), dtype=np.uint8)
+        cfg = {
+            "name": "零冷却任务",
+            "image_path": "fake_tpl.png",
+            "threshold": 80,
+            "search_region": None,
+            "region": [10, 10, 20, 20],
+            "click_on_match": False,
+            "multi_region": False,
+            "regions": [],
+            "click_count": 1,
+            "delay_min": 0,
+            "delay_max": 0,
+            "cooldown_min": 0,
+            "cooldown_max": 0,
+        }
+        sc = {
+            "enabled": True,
+            "task_exec_count": {"enabled": True, "task_name": "零冷却任务", "count": "invalid"},
+        }
+        eng = EngineThread([cfg], scan_interval=0, stop_conditions=sc, run_id=12)
+        states = []
+        stops = []
+        eng.state_changed.connect(states.append)
+        eng.stop_condition_triggered.connect(stops.append)
+
+        clicks = 0
+
+        def click_once_then_stop(*_args, **_kwargs):
+            nonlocal clicks
+            clicks += 1
+            if clicks >= 2:
+                eng.stop()
+            return [(15, 15, 0.2, 0.2)]
+
+        with patch("image_engine.take_screenshot", return_value=fake_frame), \
+             patch("image_engine.load_template", return_value=fake_tpl), \
+             patch("image_engine.find_template_with_score", return_value=(10, 10, 10, 10, 0.95)), \
+             patch("mouse_controller.click_in_region", side_effect=click_once_then_stop):
+            eng.run()
+
+        self.assertFalse(any(s["phase"] == "cooldown" for s in states))
+        self.assertEqual(stops, [])
+
 
 if __name__ == "__main__":
     unittest.main()

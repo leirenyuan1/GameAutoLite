@@ -314,14 +314,14 @@ groups.integration=async()=>{
     await page.locator('#nav-stop').click();await page.locator('#stop-enabled').check();await page.locator('#stop-count-enabled').check();await page.locator('#stop-task').selectOption(id);await fillNumber(page.locator('#stop-count'),2);
     await page.locator('#nav-settings').click();await page.locator('#move-speed').selectOption({label:'2.0X'});await page.locator('#click-speed').selectOption({label:'2.0X'});await fillNumber(page.locator('#scan-interval'),0);
     const config=await page.evaluate(()=>configSnapshot());await page.reload();assert.deepEqual(await page.evaluate(()=>configSnapshot()),config);
-    await connect(page);const baseline=await page.evaluate(()=>({...appState.stats.trendBaseline}));assert.deepEqual(baseline,{});
+    await connect(page);assert.equal(await page.evaluate(()=>'trendBaseline' in appState.stats),false);
     await page.evaluate(()=>{window.__engineEvents=[];GameAutoDemo.subscribe(event=>window.__engineEvents.push(event.type));});
     await page.locator('#phone-toggle').click();
     const running=await page.evaluate(()=>({locked:$('add-task').disabled&&[...document.querySelectorAll('[data-field]')].every(el=>el.disabled),lines:$('status-panel').children.length,nav:[...document.querySelectorAll('[data-page]')].every(el=>!el.disabled)}));assert.ok(running.locked&&running.nav);assert.equal(running.lines,3);
     for(const nav of ['tasks','stop','settings','remote','dashboard'])await page.locator('#nav-'+nav).click();
     await page.waitForFunction(()=>appState.engine.phase==='stopped-count');
-    const complete=await page.evaluate(()=>({runtime:getRuntimeSnapshot(),phone:appState.phone.snapshot,session:statsTotals(appState.stats.session),history:statsTotals(appState.stats.history),baseline:appState.stats.trendBaseline,events:window.__engineEvents,phoneTimers:lifecycle.phone.timers.size,engineTimers:lifecycle.engine.timers.size,engineFrames:lifecycle.engine.frames.size,unlocked:!$('add-task').disabled,stopCard:!$('stop-card').hidden}));
-    assert.equal(complete.runtime.clicks,4);assert.equal(complete.runtime.triggers,2);assert.deepEqual(complete.session,{matches:2,clicks:4,totalScore:196.4});assert.deepEqual(complete.history,complete.session);assert.deepEqual(complete.baseline,baseline);assert.equal(complete.phone.triggers,2);assert.equal(complete.phone.clicks,4);assert.equal(complete.phoneTimers,1);assert.equal(complete.engineTimers,0);assert.equal(complete.engineFrames,0);assert.ok(complete.unlocked&&complete.stopCard);assert.equal(complete.events.filter(e=>e==='click').length,4);assert.equal(complete.events.filter(e=>e==='task-complete').length,2);
+    const complete=await page.evaluate(()=>({runtime:getRuntimeSnapshot(),phone:appState.phone.snapshot,session:statsTotals(appState.stats.session),history:statsTotals(appState.stats.history),events:window.__engineEvents,phoneTimers:lifecycle.phone.timers.size,engineTimers:lifecycle.engine.timers.size,engineFrames:lifecycle.engine.frames.size,unlocked:!$('add-task').disabled,stopCard:!$('stop-card').hidden}));
+    assert.equal(complete.runtime.clicks,4);assert.equal(complete.runtime.triggers,2);assert.deepEqual(complete.session,{matches:2,clicks:4,totalScore:196.4});assert.deepEqual(complete.history,complete.session);assert.equal(complete.phone.triggers,2);assert.equal(complete.phone.clicks,4);assert.equal(complete.phoneTimers,1);assert.equal(complete.engineTimers,0);assert.equal(complete.engineFrames,0);assert.ok(complete.unlocked&&complete.stopCard);assert.equal(complete.events.filter(e=>e==='click').length,4);assert.equal(complete.events.filter(e=>e==='task-complete').length,2);
     await page.locator('#phone-screen-btn').click();assert.ok(await page.locator('#phone-screen').isVisible());
     await showHistory(page);await page.locator('#copy-logs').click();assert.ok((await page.evaluate(()=>window.__copies.at(-1))).includes('完整触发 2 击'));
     const expected=await makeBackup(page),downloadPromise=page.waitForEvent('download');await page.locator('#export-backup').click();const download=await downloadPromise;assert.equal(await download.failure(),null);
@@ -377,11 +377,11 @@ groups.integration=async()=>{
     await page.locator('#nav-dashboard').click();assert.equal(await page.locator('#clear-stats').isDisabled(),true);
     await page.waitForFunction(()=>appState.engine.phase==='stopped-count');
     assert.equal(await page.locator('#clear-stats').isDisabled(),false);
-    const baseline=await page.evaluate(()=>({...appState.stats.trendBaseline}));assert.deepEqual(baseline,{});
+    assert.equal(await page.evaluate(()=>'trendBaseline' in appState.stats),false);
     await page.locator('#clear-stats').click();
-    const after=await page.evaluate(()=>({session:statsTotals(appState.stats.session),history:statsTotals(appState.stats.history),buckets:appState.stats.trendBuckets,baseline:appState.stats.trendBaseline,phoneTriggers:$('phone-triggers').textContent}));
+    const after=await page.evaluate(()=>({session:statsTotals(appState.stats.session),history:statsTotals(appState.stats.history),buckets:appState.stats.trendBuckets,phoneTriggers:$('phone-triggers').textContent}));
     assert.deepEqual(after.session,{matches:0,clicks:0,totalScore:0});assert.deepEqual(after.history,{matches:0,clicks:0,totalScore:0});
-    assert.deepEqual(after.buckets,{});assert.deepEqual(after.baseline,baseline);assert.equal(after.phoneTriggers,'0');
+    assert.deepEqual(after.buckets,{});assert.equal(after.phoneTriggers,'0');
     await page.reload();const reloaded=await page.evaluate(()=>({session:statsTotals(appState.stats.session),history:statsTotals(appState.stats.history)}));
     assert.deepEqual(reloaded.session,{matches:0,clicks:0,totalScore:0});assert.deepEqual(reloaded.history,{matches:0,clicks:0,totalScore:0});
     return after;
@@ -446,10 +446,10 @@ groups.experience=async()=>{
   });
   await test('experience a fresh run clears real trend buckets and has no invented baseline',async page=>{
     await page.evaluate(()=>{appState.stats.trendBuckets={[Math.floor(Date.now()/60000)]:7};appState.settings.scanInterval=10000;renderSettings();});
-    assert.deepEqual(await page.evaluate(()=>appState.stats.trendBaseline),{});
+    assert.equal(await page.evaluate(()=>'trendBaseline' in appState.stats),false);
     await page.locator('#engine-toggle').click();await page.waitForFunction(()=>appState.engine.running);
-    const started=await page.evaluate(()=>({totals:statsTotals(appState.stats.session),buckets:{...appState.stats.trendBuckets},baseline:{...appState.stats.trendBaseline}}));
-    assert.deepEqual(started.totals,{matches:0,clicks:0,totalScore:0});assert.deepEqual(started.buckets,{});assert.deepEqual(started.baseline,{});
+    const started=await page.evaluate(()=>({totals:statsTotals(appState.stats.session),buckets:{...appState.stats.trendBuckets}}));
+    assert.deepEqual(started.totals,{matches:0,clicks:0,totalScore:0});assert.deepEqual(started.buckets,{});
     await page.locator('#engine-toggle').click();return started;
   });
   await test('experience backup restore and reload keep dashboard sandbox and phone in one session',async page=>{

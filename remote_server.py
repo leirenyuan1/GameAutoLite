@@ -6,29 +6,45 @@
 import hmac
 import secrets
 import socket
+import sys
 import threading
+import time
 import json
 import cv2
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from socketserver import ThreadingMixIn
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 from PyQt6.QtCore import QMetaObject, Q_ARG, Qt
 
 from image_engine import take_screenshot, close_thread_sct
 from pages.remote_template import MOBILE_HTML_TEMPLATE
 
 
+SCREENSHOT_MAX_WIDTH = 1280
+SCREENSHOT_CACHE_TTL_SEC = 0.4
+
+
 class RemoteHTTPServer(ThreadingMixIn, HTTPServer):
     """支持多线程处理的HTTP服务器"""
     daemon_threads = True
-    
+    # Windows 下 SO_REUSEADDR 允许同端口重复绑定，禁用以确保端口占用探测生效
+    allow_reuse_address = (sys.platform != "win32")
+
     def __init__(self, main_window, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.main_window = main_window
+        self._screenshot_cache_lock = threading.Lock()
+        self._screenshot_cache_ts = 0.0
+        self._screenshot_cache_bytes = b""
 
 
 class StatusHandler(BaseHTTPRequestHandler):
     """HTTP请求处理器"""
+
+    def setup(self):
+        if hasattr(self.request, "settimeout"):
+            self.request.settimeout(10.0)
+        super().setup()
     
     def log_message(self, format, *args):
         """禁用默认日志输出"""
@@ -104,11 +120,11 @@ class StatusHandler(BaseHTTPRequestHandler):
                 return
             action = "toggle"
             if parsed.query:
-                for part in parsed.query.split("&"):
-                    if part.startswith("action="):
-                        val = part.split("=", 1)[1].strip().lower()
-                        if val in ("start", "stop", "toggle"):
-                            action = val
+                vals = parse_qs(parsed.query).get("action")
+                if vals:
+                    val = vals[-1].strip().lower()
+                    if val in ("start", "stop", "toggle"):
+                        action = val
             try:
                 content_len = int(self.headers.get("Content-Length", "0") or "0")
             except ValueError:
@@ -142,31 +158,57 @@ class StatusHandler(BaseHTTPRequestHandler):
             self.send_error(404)
     
     def handle_screenshot(self):
-        """处理截图请求（数据准备与发送分离，避免响应损坏）"""
-        try:
-            # 先完成所有数据准备，再发送响应
+        """处理截图请求（短缓存 + 手机端限宽缩放 + 数据准备与发送分离，避免响应损坏）"""
+        cache_lock = getattr(self.server, "_screenshot_cache_lock", None)
+        data = b""
+        if cache_lock is not None:
+            now = time.monotonic()
+            with cache_lock:
+                cached = getattr(self.server, "_screenshot_cache_bytes", b"")
+                cached_ts = getattr(self.server, "_screenshot_cache_ts", 0.0)
+                if cached and (now - cached_ts) < SCREENSHOT_CACHE_TTL_SEC:
+                    data = cached
+
+        if not data:
             try:
-                img = take_screenshot()
-                success, buffer = cv2.imencode('.jpg', img, [cv2.IMWRITE_JPEG_QUALITY, 70])
-                if not success:
-                    raise RuntimeError("JPEG编码失败")
-                data = buffer.tobytes()
-            except Exception as e:
-                # 数据准备阶段失败，此时还没发任何响应，可以安全发500
-                self.send_response(500)
-                self.send_header('Content-Type', 'text/plain; charset=utf-8')
-                self.end_headers()
-                self._safe_write(f"截图失败: {e}".encode('utf-8'))
-                return
-            # 数据准备成功，发送200
-            self.send_response(200)
-            self.send_header('Content-Type', 'image/jpeg')
-            self.send_header('Content-Length', str(len(data)))
-            self.send_header('Cache-Control', 'no-store')
-            self.end_headers()
-            self._safe_write(data)
-        finally:
-            close_thread_sct()
+                # 先完成所有数据准备，再发送响应
+                try:
+                    img = take_screenshot()
+                    h, w = img.shape[:2]
+                    if w > SCREENSHOT_MAX_WIDTH:
+                        scale = SCREENSHOT_MAX_WIDTH / float(w)
+                        new_h = max(1, int(round(h * scale)))
+                        img = cv2.resize(
+                            img,
+                            (SCREENSHOT_MAX_WIDTH, new_h),
+                            interpolation=cv2.INTER_AREA,
+                        )
+                    success, buffer = cv2.imencode('.jpg', img, [cv2.IMWRITE_JPEG_QUALITY, 70])
+                    if not success:
+                        raise RuntimeError("JPEG编码失败")
+                    data = buffer.tobytes()
+                except Exception as e:
+                    # 数据准备阶段失败，此时还没发任何响应，可以安全发500
+                    self.send_response(500)
+                    self.send_header('Content-Type', 'text/plain; charset=utf-8')
+                    self.end_headers()
+                    self._safe_write(f"截图失败: {e}".encode('utf-8'))
+                    return
+            finally:
+                close_thread_sct()
+
+            if cache_lock is not None:
+                with cache_lock:
+                    self.server._screenshot_cache_bytes = data
+                    self.server._screenshot_cache_ts = time.monotonic()
+
+        # 数据准备成功，发送200
+        self.send_response(200)
+        self.send_header('Content-Type', 'image/jpeg')
+        self.send_header('Content-Length', str(len(data)))
+        self.send_header('Cache-Control', 'no-store')
+        self.end_headers()
+        self._safe_write(data)
 
 
 def _is_blacklisted_ip(ip: str) -> bool:
@@ -240,10 +282,6 @@ def get_local_ips() -> list[str]:
 
     # 排序键：(_ip_priority(ip), 0 if ip == udp_ip else 1, ip)，确保常规局域网第一、同网段下默认路由优先
     return sorted(candidates, key=lambda ip: (_ip_priority(ip), 0 if ip == udp_ip else 1, ip))
-
-
-def get_local_ip() -> str:
-    return get_local_ips()[0]
 
 
 def start_server(main_window, max_port_attempts: int = 10) -> tuple[HTTPServer, threading.Thread, int]:

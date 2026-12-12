@@ -10,12 +10,13 @@ from PyQt6.QtGui import (
     QColor, QFont, QLinearGradient, QMouseEvent, QPainter, QPainterPath, QPen,
 )
 from PyQt6.QtWidgets import (
-    QAbstractItemView, QApplication, QComboBox, QDialog, QFrame,
-    QGraphicsDropShadowEffect, QHBoxLayout, QHeaderView, QLabel,
+    QAbstractItemView, QApplication, QDialog, QFrame,
+    QHBoxLayout, QHeaderView, QLabel,
     QLineEdit, QTableWidget, QTableWidgetItem, QToolTip, QVBoxLayout,
     QWidget,
 )
 
+from pages.utils import NoWheelComboBox, make_card
 from styles.colors import (
     CLR_BTN_PRIMARY, CLR_CARD_BG, CLR_CARD_BORDER, CLR_CARD_HEADER,
     CLR_CONTENT_BG, CLR_SIDEBAR_ACT, CLR_TEXT_MAIN, CLR_TEXT_SUB,
@@ -77,40 +78,14 @@ class _DashboardCard(QFrame):
         return QSize(0, super().minimumSizeHint().height())
 
 
-_dashboard_card_counter = 0
-
-
 def make_dashboard_card(title_text: str) -> tuple[_DashboardCard, QVBoxLayout]:
     """创建支持窄窗口自适应收缩的分组卡片."""
-    global _dashboard_card_counter
-    _dashboard_card_counter += 1
-    card_id = f"dashboard_card_{_dashboard_card_counter}"
-
-    card = _DashboardCard()
-    card.setObjectName(card_id)
-    card.setStyleSheet(f"""
-        #{card_id} {{
-            background: {CLR_CARD_BG};
-            border: 1px solid {CLR_CARD_BORDER};
-            border-radius: 10px;
-        }}
-    """)
-    shadow = QGraphicsDropShadowEffect()
-    shadow.setBlurRadius(12)
-    shadow.setOffset(0, 2)
-    shadow.setColor(QColor(33, 150, 243, 30))
-    card.setGraphicsEffect(shadow)
-
-    card_layout = QVBoxLayout(card)
-    card_layout.setContentsMargins(12, 8, 12, 10)
-    card_layout.setSpacing(6)
-
-    header = QLabel(title_text)
-    header.setMinimumWidth(0)
-    header.setStyleSheet(f"QLabel {{ font-size: 13px; font-weight: bold; color: {CLR_TEXT_MAIN}; }}")
-    card_layout.addWidget(header)
-
-    return card, card_layout
+    return make_card(
+        title_text,
+        prefix="dashboard_card",
+        frame_cls=_DashboardCard,
+        min_header_zero=True,
+    )
 
 
 # ------------------------------------------------------------
@@ -146,18 +121,19 @@ class TrendChartWidget(QWidget):
         counts = [self._trend_buckets.get(m, 0) for m in minutes]
         labels = [time.strftime("%H:%M", time.localtime(m * 60)) for m in [minutes[0], minutes[5], minutes[10], minutes[14]]]
 
-        pad_left, pad_right, pad_top, pad_bottom = 32, 16, 16, 28
+        painter.setFont(QFont("Microsoft YaHei", 9))
         max_val = max(max(counts, default=0), 5)
+        y_label_w = max(24, painter.fontMetrics().horizontalAdvance(str(max_val)) + 2)
+        pad_left, pad_right, pad_top, pad_bottom = y_label_w + 8, 16, 16, 28
 
         # 绘制网格与刻度
         painter.setPen(QPen(QColor("#EAF4FD"), 1))
-        painter.setFont(QFont("Microsoft YaHei", 9))
         for i in range(4):
             y = pad_top + (h - pad_top - pad_bottom) * (i / 3.0)
             painter.drawLine(pad_left, int(y), w - pad_right, int(y))
             val_str = str(int(round(max_val * (1.0 - i / 3.0))))
             painter.setPen(QColor(CLR_TEXT_SUB))
-            painter.drawText(4, int(y - 6), 24, 12, Qt.AlignmentFlag.AlignRight, val_str)
+            painter.drawText(4, int(y - 6), y_label_w, 12, Qt.AlignmentFlag.AlignRight, val_str)
             painter.setPen(QPen(QColor("#EAF4FD"), 1))
 
         # 计算折线顶点
@@ -440,13 +416,6 @@ class ClickScatterDialog(QDialog):
         super().closeEvent(event)
 
 
-class _WheelIgnoredComboBox(QComboBox):
-    """滚轮事件交给父级滚动区域处理，不改变当前选项。"""
-
-    def wheelEvent(self, event) -> None:
-        event.ignore()
-
-
 class FullTaskStatsDialog(QDialog):
     """全量任务统计明细，按全局名次搜索并支持四维排序。"""
 
@@ -476,7 +445,7 @@ class FullTaskStatsDialog(QDialog):
         self.lbl_summary = QLabel()
         self.edit_search = QLineEdit()
         self.edit_search.setPlaceholderText("按任务名称搜索过滤...")
-        self.combo_sort = _WheelIgnoredComboBox()
+        self.combo_sort = NoWheelComboBox()
         for label, key in (("触发次数", "matches"), ("累计点击", "clicks"),
                            ("平均精度", "score"), ("连击率", "ratio")):
             self.combo_sort.addItem(label, key)

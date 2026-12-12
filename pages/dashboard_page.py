@@ -17,7 +17,7 @@ from PyQt6.QtWidgets import (
 )
 
 from styles.colors import (
-    CLR_BTN_PRIMARY, CLR_CARD_BG, CLR_CARD_BORDER,
+    CLR_BTN_PRIMARY, CLR_CARD_BORDER,
     CLR_CONTENT_BG, CLR_SIDEBAR_ACT, CLR_TEXT_MAIN, CLR_TEXT_SUB,
 )
 from styles.icons import button_icon, set_label_icon
@@ -66,10 +66,11 @@ class DashboardPage(QScrollArea):
         self.btn_hist_clicks_all: QPushButton | None = None
         self._scatter_dialog: ClickScatterDialog | None = None
         self.btn_zoom: QPushButton | None = None
+        self._last_rank_sig: tuple | None = None
+        self._last_hist_clicks_sig: tuple | None = None
 
         # 4. 计时器、真实时钟基准与排行防抖定时器 (BUG-03 修复：基于自然时钟杜绝跳秒)
         self._session_start_time: float = 0.0
-        self._last_telemetry_time: float = 0.0
         self._timer = QTimer(self)
         self._timer.setInterval(1000)
         self._timer.timeout.connect(self._on_timer_tick)
@@ -83,6 +84,16 @@ class DashboardPage(QScrollArea):
         self._hist_resize_timer.setSingleShot(True)
         self._hist_resize_timer.setInterval(50)
         self._hist_resize_timer.timeout.connect(self._update_history_clicks_display)
+        # 切换历史模式后的首帧重算定时器（独立于 50ms 防抖定时器，避免覆写其间隔）
+        self._hist_mode_sync_timer = QTimer(self)
+        self._hist_mode_sync_timer.setSingleShot(True)
+        self._hist_mode_sync_timer.setInterval(0)
+        self._hist_mode_sync_timer.timeout.connect(self._update_history_clicks_display)
+        # 复制日志按钮文案恢复定时器（父级托管，关窗自动取消）
+        self._copy_logs_btn: QPushButton | None = None
+        self._copy_logs_timer = QTimer(self)
+        self._copy_logs_timer.setSingleShot(True)
+        self._copy_logs_timer.timeout.connect(self._restore_copy_logs_btn)
 
         # 5. 构建 UI 界面
         self._setup_ui()
@@ -385,7 +396,7 @@ class DashboardPage(QScrollArea):
         super().resizeEvent(event)
         if getattr(self, "_current_view_mode", "session") == "history":
             if hasattr(self, "_hist_resize_timer"):
-                self._hist_resize_timer.start()
+                self._hist_resize_timer.start(50)
 
     def hideEvent(self, event) -> None:
         QToolTip.hideText()
@@ -506,31 +517,39 @@ class DashboardPage(QScrollArea):
                 logger.warning("历史数据非合法字典，标记加载失败以保护原有持久化数据。")
                 self._refresh_logs_display()
                 return
-            self._history["total_run_seconds"] = _safe_nonneg_float(
-                raw.get("total_run_seconds", raw.get("total_run_time_sec", 0.0))
-            )
-            self._history["total_scans"] = _safe_nonneg_int(raw.get("total_scans", 0))
-            self._history["total_scan_cost_ms"] = _safe_nonneg_float(raw.get("total_scan_cost_ms", 0.0))
-            self._history["total_matches"] = _safe_nonneg_int(raw.get("total_matches", 0))
-            self._history["total_clicks"] = _safe_nonneg_int(raw.get("total_clicks", 0))
             ts = raw.get("task_stats")
-            if isinstance(ts, dict):
-                self._history["task_stats"] = {
+            parsed_task_stats = (
+                {
                     str(k): {
                         "matches": _safe_nonneg_int(v.get("matches", 0)),
                         "clicks": _safe_nonneg_int(v.get("clicks", 0)),
                         "total_score": _safe_nonneg_float(v.get("total_score", 0.0)),
                     } for k, v in ts.items() if isinstance(v, dict)
                 }
+                if isinstance(ts, dict)
+                else {}
+            )
+            parsed_history = {
+                "total_run_seconds": _safe_nonneg_float(
+                    raw.get("total_run_seconds", raw.get("total_run_time_sec", 0.0))
+                ),
+                "total_scans": _safe_nonneg_int(raw.get("total_scans", 0)),
+                "total_scan_cost_ms": _safe_nonneg_float(raw.get("total_scan_cost_ms", 0.0)),
+                "total_matches": _safe_nonneg_int(raw.get("total_matches", 0)),
+                "total_clicks": _safe_nonneg_int(raw.get("total_clicks", 0)),
+                "task_stats": parsed_task_stats,
+            }
 
             # 历史流水安全读取 (非列表或缺失绝不连坐标记数值损坏)
             logs_raw = raw.get("recent_logs")
             if isinstance(logs_raw, (list, tuple)):
                 valid_logs = [str(x) for x in logs_raw if isinstance(x, str)]
-                self._history_logs = collections.deque(valid_logs[:50], maxlen=50)
+                parsed_logs = collections.deque(valid_logs[:50], maxlen=50)
             else:
-                self._history_logs.clear()
+                parsed_logs = collections.deque(maxlen=50)
 
+            self._history = parsed_history
+            self._history_logs = parsed_logs
             self._stats_load_failed = False
             self._update_ui_display()
             self._refresh_logs_display()
@@ -547,7 +566,6 @@ class DashboardPage(QScrollArea):
             self._current_view_mode = "session"
             self.btn_mode_session.setChecked(True)
             self.btn_mode_history.setChecked(False)
-            self._last_telemetry_time = 0.0
             if hasattr(self, "_rank_debounce_timer"):
                 self._rank_debounce_timer.stop()
             self._session = self._create_empty_stats()
@@ -625,13 +643,14 @@ class DashboardPage(QScrollArea):
                 self._history["total_scans"] += data.get("scan_delta", 0)
                 self._history["total_scan_cost_ms"] += data.get("scan_cost_delta_ms", 0.0)
                 self._update_kpi_display()
+                if self._main_window and hasattr(self._main_window, "_save_config"):
+                    self._main_window._save_config()
                 return
             self._session["scans"] += data.get("scan_delta", 0)
             self._session["scan_cost_ms"] += data.get("scan_cost_delta_ms", 0.0)
             self._session["last_cost_ms"] = data.get("last_cost_ms", 0.0)
             if "elapsed_sec" in data:
                 self._session["run_seconds"] = max(self._session["run_seconds"], float(data["elapsed_sec"]))
-                self._last_telemetry_time = time.monotonic()
             self._update_kpi_display()
         except Exception as e:
             logger.error(f"更新统计异常: {e}")
@@ -660,9 +679,12 @@ class DashboardPage(QScrollArea):
                 hs["clicks"] += len(clicks)
                 hs["total_score"] += data.get("score", 0.0)
 
-            # 趋势折线桶
+            # 趋势折线桶（裁剪 20 分钟以前的旧桶防止长挂机无限增长）
             epoch_min = int(time.time() // 60)
             self._trend_buckets[epoch_min] = self._trend_buckets.get(epoch_min, 0) + 1
+            cutoff_min = epoch_min - 20
+            for old_min in [m for m in self._trend_buckets if m < cutoff_min]:
+                del self._trend_buckets[old_min]
 
             # 全屏物理散点装配 (严格 2 元组解包与 clamp 归一化)
             sw_px, sh_px = get_primary_screen_physical_size()
@@ -750,6 +772,8 @@ class DashboardPage(QScrollArea):
                 self._history_logs.appendleft(text)
                 self._update_ui_display()
                 self._refresh_logs_display()
+                if self._main_window and hasattr(self._main_window, "_save_config"):
+                    self._main_window._save_config()
             else:
                 self._update_kpi_display()
                 is_sess = (self._current_view_mode == "session")
@@ -889,13 +913,6 @@ class DashboardPage(QScrollArea):
             if not hasattr(self, "hist_clicks_container") or self.hist_clicks_container is None:
                 return
 
-            while self.hist_clicks_container.count() > 0:
-                it = self.hist_clicks_container.takeAt(0)
-                w = it.widget()
-                if w is not None:
-                    w.hide()
-                    w.deleteLater()
-
             task_stats = self._history.get("task_stats", {})
             total_clicks = self._history.get("total_clicks", 0)
             valid_items = [
@@ -910,6 +927,16 @@ class DashboardPage(QScrollArea):
                     self.btn_hist_clicks_all.setVisible(False)
                 if getattr(self, "_hdr_hist_clicks", None):
                     self._hdr_hist_clicks.setText("各任务累计点击贡献")
+                empty_sig = ("empty",)
+                if self._last_hist_clicks_sig == empty_sig and self.hist_clicks_container.count() > 0:
+                    return
+                self._last_hist_clicks_sig = empty_sig
+                while self.hist_clicks_container.count() > 0:
+                    it = self.hist_clicks_container.takeAt(0)
+                    w = it.widget()
+                    if w is not None:
+                        w.hide()
+                        w.deleteLater()
                 empty = QLabel("暂无历史点击数据，运行任务后在此展示累计战绩")
                 empty.setWordWrap(True)
                 empty.setMinimumWidth(0)
@@ -986,6 +1013,18 @@ class DashboardPage(QScrollArea):
                     ratio = (clicks / float(matches)) if matches > 0 else 0.0
                     tip = f"{name}: 累计点击 {clicks:,} 次, 占比 {pct:.1f}%, 连击率 {ratio:.1f}"
                     display_rows.append((name, clicks, tip, False))
+
+            sig = (calc_row_w, denom_clicks, total_count, tuple(display_rows))
+            if self._last_hist_clicks_sig == sig and self.hist_clicks_container.count() > 0:
+                return
+            self._last_hist_clicks_sig = sig
+
+            while self.hist_clicks_container.count() > 0:
+                it = self.hist_clicks_container.takeAt(0)
+                w = it.widget()
+                if w is not None:
+                    w.hide()
+                    w.deleteLater()
 
             for name, clicks, tip_text, is_other in display_rows:
                 pct = (clicks / float(denom_clicks) * 100.0) if denom_clicks > 0 else 0.0
@@ -1064,13 +1103,6 @@ class DashboardPage(QScrollArea):
             is_sess = (self._current_view_mode == "session")
             target_stats = self._session["task_stats"] if is_sess else self._history["task_stats"]
 
-            while self.rank_container.count() > 0:
-                it = self.rank_container.takeAt(0)
-                w = it.widget()
-                if w is not None:
-                    w.hide()
-                    w.deleteLater()
-
             valid_items = [
                 (name, s) for name, s in target_stats.items()
                 if isinstance(s, dict) and s.get("matches", 0) > 0
@@ -1082,10 +1114,19 @@ class DashboardPage(QScrollArea):
             if not valid_items or tot_m <= 0:
                 if getattr(self, "btn_rank_all", None):
                     self.btn_rank_all.setVisible(False)
-                empty = QLabel("暂无任务触发记录")
-                empty.setStyleSheet(f"color: {CLR_TEXT_SUB}; font-size: 12px; padding: 12px;")
-                empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
-                self.rank_container.addWidget(empty)
+                empty_sig = ("empty", is_sess)
+                if not (self._last_rank_sig == empty_sig and self.rank_container.count() > 0):
+                    self._last_rank_sig = empty_sig
+                    while self.rank_container.count() > 0:
+                        it = self.rank_container.takeAt(0)
+                        w = it.widget()
+                        if w is not None:
+                            w.hide()
+                            w.deleteLater()
+                    empty = QLabel("暂无任务触发记录")
+                    empty.setStyleSheet(f"color: {CLR_TEXT_SUB}; font-size: 12px; padding: 12px;")
+                    empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                    self.rank_container.addWidget(empty)
                 if self._stats_dialog and self._stats_dialog.isVisible():
                     self._stats_dialog.refresh_data()
                 return
@@ -1137,6 +1178,20 @@ class DashboardPage(QScrollArea):
                     pct = cnt / float(tot_m) * 100.0
                     tip = f"{name}: 触发 {cnt:,} 次 ({pct:.1f}%) · 平均精度 {avg_sc:.1f}%"
                     display_rows.append((name, cnt, avg_sc, tip, False))
+
+            sig = (is_sess, tot_m, total_count, tuple(display_rows))
+            if self._last_rank_sig == sig and self.rank_container.count() > 0:
+                if self._stats_dialog and self._stats_dialog.isVisible():
+                    self._stats_dialog.refresh_data()
+                return
+            self._last_rank_sig = sig
+
+            while self.rank_container.count() > 0:
+                it = self.rank_container.takeAt(0)
+                w = it.widget()
+                if w is not None:
+                    w.hide()
+                    w.deleteLater()
 
             for name, cnt, avg_sc, tip_text, is_other in display_rows:
                 pct = (cnt / float(tot_m) * 100.0) if tot_m > 0 else 0.0
@@ -1207,8 +1262,8 @@ class DashboardPage(QScrollArea):
                 self.btn_zoom.setVisible(mode == "session")
             self._update_ui_display()
             self._refresh_logs_display()
-            if mode == "history" and hasattr(self, "_hist_resize_timer"):
-                self._hist_resize_timer.start(0)
+            if mode == "history" and hasattr(self, "_hist_mode_sync_timer"):
+                self._hist_mode_sync_timer.start(0)
             if self._scatter_dialog and self._scatter_dialog.isVisible():
                 QToolTip.hideText()
                 self._scatter_dialog.update()
@@ -1220,25 +1275,17 @@ class DashboardPage(QScrollArea):
         try:
             if self._running:
                 return
-            box = QMessageBox(self)
-            box.setWindowFlags(box.windowFlags() | Qt.WindowType.WindowStaysOnTopHint)
+            from pages.scheme_io import styled_msgbox, exec_msgbox_centered
+
+            owner = self._main_window or self
+            box = styled_msgbox(owner)
             box.setWindowTitle("确认清空")
             box.setText("确定要清空全部统计数据吗？此操作不可撤销。")
             btn_yes = box.addButton("确定清空", QMessageBox.ButtonRole.YesRole)
             btn_no = box.addButton("取消", QMessageBox.ButtonRole.NoRole)
             box.setDefaultButton(btn_no)
             box.setEscapeButton(btn_no)
-            box.setStyleSheet(f"""
-                QMessageBox {{ background: {CLR_CARD_BG}; }}
-                QMessageBox QLabel {{ color: {CLR_TEXT_MAIN}; font-size: 13px; }}
-                QPushButton {{
-                    background: {CLR_CARD_BG}; border: 1px solid {CLR_CARD_BORDER};
-                    border-radius: 6px; padding: 6px 16px; font-size: 12px;
-                    color: {CLR_TEXT_MAIN}; min-width: 60px;
-                }}
-                QPushButton:hover {{ border-color: {CLR_BTN_PRIMARY}; color: {CLR_BTN_PRIMARY}; }}
-            """)
-            box.exec()
+            exec_msgbox_centered(owner, box)
             if box.clickedButton() == btn_yes:
                 if self._running:
                     logger.warning("引擎已在弹窗期间启动，放弃清空统计以保护正在运行的数据")
@@ -1259,6 +1306,8 @@ class DashboardPage(QScrollArea):
         self._history_logs.clear()
         self._scatter_points.clear()
         self._trend_buckets.clear()
+        self._last_rank_sig = None
+        self._last_hist_clicks_sig = None
         self._update_ui_display()
         self._refresh_logs_display()
         if self._scatter_dialog and self._scatter_dialog.isVisible():
@@ -1269,6 +1318,14 @@ class DashboardPage(QScrollArea):
         if self._main_window and hasattr(self._main_window, "_update_remote_status_cache"):
             self._main_window._update_remote_status_cache()
 
+    def _restore_copy_logs_btn(self) -> None:
+        btn = getattr(self, "_copy_logs_btn", None)
+        if btn is not None:
+            try:
+                btn.setText("复制记录")
+            except RuntimeError:
+                pass
+
     def _on_copy_logs_clicked(self, btn: QPushButton) -> None:
         try:
             texts = [
@@ -1276,14 +1333,14 @@ class DashboardPage(QScrollArea):
                 for i in range(self.list_logs.count())
                 if self.list_logs.item(i).data(Qt.ItemDataRole.UserRole) != "placeholder"
             ]
+            self._copy_logs_btn = btn
+            if not texts:
+                btn.setText("暂无记录")
+                self._copy_logs_timer.start(1500)
+                return
             QApplication.clipboard().setText("\n".join(texts))
             btn.setText("已复制！")
-            def _restore():
-                try:
-                    btn.setText("复制记录")
-                except RuntimeError:
-                    pass
-            QTimer.singleShot(1500, _restore)
+            self._copy_logs_timer.start(1500)
         except Exception as e:
             logger.error(f"复制日志异常: {e}")
 

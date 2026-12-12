@@ -7,7 +7,6 @@
 
 对外接口:
   - svg(key, color) -> str             # 完整的彩色 SVG 字符串（桌面上色用）
-  - svg_element(key, color) -> str     # 单个 <svg> 片段（手机端 innerHTML 用, currentColor）
   - pixmap(key, color, size, dpr) -> QPixmap   # 渲染位图（带缓存）
   - set_label_icon(label, key, color, size)    # QLabel 文本图标 -> 位图
   - button_icon(key, color, size, dpr) -> QIcon
@@ -134,9 +133,6 @@ _BODY: dict[str, str] = {
         '<path d="M18 20V4"/>'
         '<path d="M6 20v-4"/>'
     ),
-    "activity": (
-        '<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>'
-    ),
     "refresh-cw": (
         '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/>'
         '<path d="M21 3v5h-5"/>'
@@ -149,14 +145,6 @@ _BODY: dict[str, str] = {
     ),
     "maximize-2": (
         '<path d="M15 3h6v6"/><path d="M9 21H3v-6"/><path d="M21 3l-7 7"/><path d="M3 21l7-7"/>'
-    ),
-    "crop": (
-        '<path d="M6 2v14a2 2 0 0 0 2 2h14"/>'
-        '<path d="M18 22V8a2 2 0 0 0-2-2H2"/>'
-    ),
-    "rotate-ccw": (
-        '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>'
-        '<path d="M3 3v5h5"/>'
     ),
 }
 
@@ -175,11 +163,6 @@ def svg(key: str, color: str) -> str:
         + _BODY[key]
         + "</svg>"
     )
-
-
-def svg_element(key: str, color: str = "currentColor") -> str:
-    """单个 <svg> 片段（手机端 innerHTML 用, 颜色跟随 CSS, 默认 currentColor）. """
-    return svg(key, color)
 
 
 # ---- 渲染 ----
@@ -256,7 +239,3 @@ class IconButton(QPushButton):
     def leaveEvent(self, event) -> None:
         self._apply_icon()
         super().leaveEvent(event)
-
-
-# 所有图标 key（冒烟测试用）
-ALL_KEYS: tuple[str, ...] = tuple(_BODY.keys())

@@ -1,16 +1,18 @@
 """阶段二修复项的无头回归冒烟测试。"""
 import os
-import tempfile
 import unittest
-from contextlib import ExitStack
-from importlib import import_module
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
 from PyQt6.QtCore import QCoreApplication, QEvent, QEventLoop, QPoint, QTimer
 from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import QApplication, QLabel, QToolTip
+
+try:
+    from _test_helpers import setup_isolated_env
+except ImportError:
+    from tests._test_helpers import setup_isolated_env
 
 
 class RefactorRegressionTests(unittest.TestCase):
@@ -19,35 +21,7 @@ class RefactorRegressionTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self):
-        self.stack = ExitStack()
-        self.addCleanup(self.stack.close)
-        temp_dir = self.stack.enter_context(tempfile.TemporaryDirectory(prefix="gal_refactor_test_"))
-
-        import config_manager
-        replacements = {
-            "CONFIG_FILE": os.path.join(temp_dir, "config.json"),
-            "SCREENSHOTS_DIR": os.path.join(temp_dir, "screenshots"),
-            "load_config": Mock(return_value=None),
-            "save_config": Mock(),
-        }
-        for name, value in replacements.items():
-            self.stack.enter_context(patch.object(config_manager, name, value))
-
-        from hotkey_manager import HotkeyManager
-        for name, value in {
-            "register_all": [],
-            "unregister_all": None,
-            "add_hotkey": True,
-            "remove_hotkey": None,
-        }.items():
-            self.stack.enter_context(patch.object(HotkeyManager, name, return_value=value))
-
-        for module_name in ("pages.stop_conditions_page", "widgets.task_card", "main_window"):
-            module = import_module(module_name)
-            for name, value in replacements.items():
-                if hasattr(module, name):
-                    self.stack.enter_context(patch.object(module, name, value))
-
+        self.stack, _, _, _ = setup_isolated_env(self, prefix="gal_refactor_test_")
         from main_window import MainWindow
         self.window = MainWindow()
 

@@ -8,8 +8,10 @@ import json
 import logging
 import os
 import re
+import secrets
 import shutil
 import sys
+import threading
 import time
 
 logger = logging.getLogger(__name__)
@@ -21,6 +23,44 @@ else:
 
 CONFIG_FILE = os.path.join(_app_dir, "config.json")
 SCREENSHOTS_DIR = os.path.join(_app_dir, "screenshots")
+_ATOMIC_REPLACE_LOCK = threading.Lock()
+
+
+def _make_unique_tmp_path(abs_path: str) -> str:
+    """在同一目录下生成带进程、线程与随机后缀的临时文件路径，避免并发写冲突."""
+    return f"{abs_path}.{os.getpid()}_{threading.get_ident()}_{secrets.token_hex(4)}.tmp"
+
+
+def _replace_file_atomic(tmp_path: str, dest_path: str) -> None:
+    """串行化进程内 os.replace 并对 Windows 瞬时句柄占用做极短退避重试."""
+    delays = (0.01, 0.02, 0.04)
+    with _ATOMIC_REPLACE_LOCK:
+        for attempt in range(len(delays) + 1):
+            try:
+                os.replace(tmp_path, dest_path)
+                return
+            except PermissionError:
+                if attempt >= len(delays):
+                    raise
+                time.sleep(delays[attempt])
+
+
+def _write_bytes_atomic(dest_path: str, data: bytes) -> None:
+    """以唯一临时文件 + os.replace 原子写入二进制文件，防止写入中断残留坏图或并发冲突."""
+    abs_path = os.path.abspath(dest_path)
+    os.makedirs(os.path.dirname(abs_path) or ".", exist_ok=True)
+    tmp_path = _make_unique_tmp_path(abs_path)
+    try:
+        with open(tmp_path, "wb") as out_f:
+            out_f.write(data)
+        _replace_file_atomic(tmp_path, abs_path)
+    except Exception:
+        try:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+        except Exception:
+            pass
+        raise
 
 
 def _build_hashed_filename(
@@ -28,13 +68,14 @@ def _build_hashed_filename(
     img_bytes: bytes,
     default_stem: str = "task_img",
 ) -> str:
-    """生成带单一内容哈希后缀的文件名，剥离末尾重复 hash8 并限制长度以防路径溢出."""
+    """生成带单一内容哈希后缀的文件名，清理非法字符、剥离末尾重复 hash8 并限制长度."""
     clean_name = os.path.basename(raw_filename) if isinstance(raw_filename, str) and raw_filename.strip() else ""
     stem, ext = os.path.splitext(clean_name) if clean_name else (default_stem, ".png")
-    if not ext:
+    if not ext or not re.fullmatch(r"\.[A-Za-z0-9]{1,10}", ext):
         ext = ".png"
     hash8 = hashlib.sha256(img_bytes).hexdigest()[:8]
-    clean_stem = re.sub(rf"(?:_{re.escape(hash8)})+$", "", stem, flags=re.IGNORECASE).strip("._ ")
+    safe_stem = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", stem)
+    clean_stem = re.sub(rf"(?:_{re.escape(hash8)})+$", "", safe_stem, flags=re.IGNORECASE).strip("._ ")
     if not clean_stem:
         clean_stem = default_stem
     clean_stem = clean_stem[:80]
@@ -60,9 +101,7 @@ def archive_local_image(
         if os.path.abspath(src_path) == os.path.abspath(dest_path):
             return dest_path
         if not os.path.exists(dest_path):
-            os.makedirs(dest_dir, exist_ok=True)
-            with open(dest_path, "wb") as out_f:
-                out_f.write(img_bytes)
+            _write_bytes_atomic(dest_path, img_bytes)
         return dest_path
     except Exception as e:
         logger.warning(f"归档本地图片失败，回退使用原路径 ({src_path}): {e}")
@@ -72,12 +111,13 @@ def archive_local_image(
 def save_config(settings: dict, tasks: list[dict]) -> bool:
     """将全局设置和任务列表写入 config.json（原子写入，防崩溃写坏文件），返回是否成功."""
     data = {"settings": settings, "tasks": tasks}
-    tmp_path = CONFIG_FILE + ".tmp"
+    abs_cfg = os.path.abspath(CONFIG_FILE)
+    tmp_path = _make_unique_tmp_path(abs_cfg)
     try:
-        os.makedirs(os.path.dirname(os.path.abspath(CONFIG_FILE)) or ".", exist_ok=True)
+        os.makedirs(os.path.dirname(abs_cfg) or ".", exist_ok=True)
         with open(tmp_path, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
-        os.replace(tmp_path, CONFIG_FILE)  # Windows 同卷下原子替换
+        _replace_file_atomic(tmp_path, abs_cfg)  # Windows 同卷下原子替换
         return True
     except Exception as e:
         logger.error(f"保存配置失败: {e}")
@@ -105,25 +145,46 @@ def _backup_corrupt_config() -> str | None:
         return None
 
 
-def load_config_result() -> tuple[dict | None, str | None]:
+def load_config_status() -> tuple[dict | None, str | None, bool]:
     """
-    从 config.json 读取配置，返回 (data_dict, warning_msg)。
-    文件不存在返回 (None, None)；解析失败或根节点非字典时备份损坏文件并返回 (None, 告警文案)。
+    从 config.json 读取配置，返回 (data_dict, warning_msg, protect_existing)。
+    当文件存在但因 IO 占用/权限异常无法读取，或损坏后备份也失败时，protect_existing=True，
+    通知调用方禁止在本次会话中自动覆盖磁盘上的原配置文件。
     """
     if not os.path.exists(CONFIG_FILE):
-        return None, None
+        return None, None, False
     try:
         with open(CONFIG_FILE, "r", encoding="utf-8") as f:
             data = json.load(f)
         if not isinstance(data, dict):
             raise ValueError("配置文件根节点不是字典对象")
-        return data, None
-    except Exception as e:
+        return data, None, False
+    except OSError as e:
+        logger.error(f"读取配置文件 IO 异常: {e}")
+        return (
+            None,
+            f"无法读取配置文件（{e}），已临时使用默认配置并暂停自动保存以保护原文件，请检查文件权限或是否被其他程序占用。",
+            True,
+        )
+    except (json.JSONDecodeError, UnicodeDecodeError, ValueError) as e:
         logger.error(f"加载配置失败: {e}")
         bak_path = _backup_corrupt_config()
         if bak_path:
-            return None, f"配置文件已损坏（{e}），原文件已自动备份至：\n{bak_path}"
-        return None, f"配置文件已损坏（{e}），且自动备份失败，已回退默认配置。"
+            return None, f"配置文件已损坏（{e}），原文件已自动备份至：\n{bak_path}", False
+        return (
+            None,
+            f"配置文件已损坏（{e}），且自动备份失败，已临时使用默认配置并暂停自动保存以保护原文件。",
+            True,
+        )
+
+
+def load_config_result() -> tuple[dict | None, str | None]:
+    """
+    从 config.json 读取配置，返回 (data_dict, warning_msg)。
+    文件不存在返回 (None, None)；解析失败或根节点非字典时备份损坏文件并返回 (None, 告警文案)。
+    """
+    data, warn, _ = load_config_status()
+    return data, warn
 
 
 def load_config() -> dict | None:
@@ -147,7 +208,7 @@ def export_scheme(
     data = []
     for task_data in task_cards_data:
         task_data = dict(task_data)  # 浅拷贝，不污染调用方传入的原始 dict
-        img_path = task_data.get("image_path", "")
+        img_path = task_data.pop("image_path", "")
         if img_path and os.path.exists(img_path):
             task_data["image_filename"] = os.path.basename(img_path)
             try:
@@ -162,7 +223,7 @@ def export_scheme(
     export_obj: dict = {"tasks": data}
 
     sc = dict(stop_conditions)
-    if "image_match_stop" in sc:
+    if isinstance(sc.get("image_match_stop"), dict):
         sc["image_match_stop"] = {
             k: v for k, v in sc["image_match_stop"].items() if k != "image_path"
         }
@@ -253,9 +314,7 @@ def restore_task_image(item: dict) -> dict:
             )
             restored_path = os.path.join(SCREENSHOTS_DIR, target_filename)
             if not os.path.exists(restored_path):
-                os.makedirs(SCREENSHOTS_DIR, exist_ok=True)
-                with open(restored_path, "wb") as img_f:
-                    img_f.write(img_bytes)
+                _write_bytes_atomic(restored_path, img_bytes)
             item["image_path"] = restored_path
             return item
         except Exception as e:
@@ -298,9 +357,7 @@ def restore_stop_image(
             )
             restored_path = os.path.join(SCREENSHOTS_DIR, target_filename)
             if not os.path.exists(restored_path):
-                os.makedirs(SCREENSHOTS_DIR, exist_ok=True)
-                with open(restored_path, "wb") as img_f:
-                    img_f.write(img_bytes)
+                _write_bytes_atomic(restored_path, img_bytes)
             return restored_path
         except Exception as e:
             logger.error(f"从方案还原停止条件图片失败: {e}")

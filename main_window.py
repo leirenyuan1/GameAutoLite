@@ -12,15 +12,13 @@ import time
 import threading
 
 from PyQt6.QtCore import (
-    Qt, pyqtSignal, pyqtSlot, QMetaObject, Q_ARG,
+    Qt, pyqtSlot,
     QPropertyAnimation, QEasingCurve, QRect, QPoint, QTimer,
 )
-from PyQt6.QtGui import QPixmap, QColor
 from PyQt6.QtWidgets import (
-    QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
-    QLabel, QPushButton, QCheckBox, QScrollArea, QSlider, QFrame,
-    QSizePolicy, QFileDialog, QMessageBox, QStackedWidget, QComboBox,
-    QGraphicsOpacityEffect, QSizeGrip, QMenu, QToolTip,
+    QApplication, QMainWindow, QWidget, QHBoxLayout,
+    QMessageBox, QStackedWidget,
+    QGraphicsOpacityEffect, QSizeGrip, QToolTip,
 )
 
 from styles.colors import *           # noqa: F403
@@ -30,10 +28,11 @@ from engine import EngineThread
 import config_manager
 import image_engine
 from config_manager import (
-    save_config, load_config, load_config_result, CONFIG_FILE, SCREENSHOTS_DIR,
+    save_config, load_config, load_config_result, load_config_status,
 )
 
 _ORIG_LOAD_CONFIG = load_config
+_ORIG_LOAD_CONFIG_RESULT = load_config_result
 from hotkey_manager import HotkeyManager
 from widgets.sidebar import SideBar, STATUS_ICON_SPECS
 from widgets.floating_widget import FloatingWidget
@@ -96,6 +95,7 @@ class MainWindow(QMainWindow):
         self._preview_timer.timeout.connect(self._preview_hide)
         self._startup_config_warning: str | None = None
         self._startup_warning_shown = False
+        self._config_save_blocked = False
 
         self._setup_ui()
         self._load_config()
@@ -195,24 +195,6 @@ class MainWindow(QMainWindow):
 
     def _set_stop_controls_enabled(self, master_on: bool) -> None:
         self._stop_conditions_page.set_stop_controls_enabled(master_on)
-
-    def _on_stop_enabled_toggled(self, checked: bool) -> None:
-        self._stop_conditions_page.on_stop_enabled_toggled(checked)
-
-    def _on_stop_cond1_toggled(self, checked: bool) -> None:
-        self._stop_conditions_page.on_stop_cond1_toggled(checked)
-
-    def _on_stop_cond2_toggled(self, checked: bool) -> None:
-        self._stop_conditions_page.on_stop_cond2_toggled(checked)
-
-    def _on_stop_cond3_toggled(self, checked: bool) -> None:
-        self._stop_conditions_page.on_stop_cond3_toggled(checked)
-
-    def _on_stop_cond4_toggled(self, checked: bool) -> None:
-        self._stop_conditions_page.on_stop_cond4_toggled(checked)
-
-    def _on_stop_img_upload(self) -> None:
-        self._stop_conditions_page.on_stop_img_upload()
 
     @staticmethod
     def _set_dwm_transitions_disabled(widget: QWidget, disabled: bool) -> None:
@@ -351,9 +333,6 @@ class MainWindow(QMainWindow):
                     dlg.show()
                     dlg.raise_()
 
-    def _on_stop_img_capture(self) -> None:
-        self._stop_conditions_page.on_stop_img_capture()
-
     def _refresh_stop_task_combo(self) -> None:
         names = [c.name_edit.text().strip() for c in self._task_cards if c.name_edit.text().strip()]
         self._stop_conditions_page.refresh_task_combo(names)
@@ -413,10 +392,6 @@ class MainWindow(QMainWindow):
         if run_id and run_id != self._run_generation:
             return
         self._stop_condition_common(str(payload.get("reason", "")), struct_payload=payload)
-
-    def _on_stop_condition_met(self, reason: str) -> None:
-        """兼容旧文本停止条件信号."""
-        self._stop_condition_common(reason, struct_payload=None)
 
     def _stop_condition_common(self, reason: str, struct_payload: dict | None = None) -> None:
         """停止条件触发 (BUG-06: 消除桌面中央阻塞弹窗，状态持久化至侧边栏与手机端)."""
@@ -576,9 +551,6 @@ class MainWindow(QMainWindow):
         except Exception as e:
             logger.error(f"遥测触发更新缓存异常: {e}")
 
-    # 设置卡片计数器，用于生成唯一的 objectName
-    _settings_card_counter = 0
-
     def changeEvent(self, event):
         """监听窗口状态变化，控制悬浮窗显示/隐藏"""
         if event.type() == event.Type.WindowStateChange:
@@ -688,7 +660,15 @@ class MainWindow(QMainWindow):
                 screen = QApplication.primaryScreen()
             geo = screen.availableGeometry()
             last_pos = fw._last_pos
-            if last_pos is not None and geo.contains(QRect(last_pos, fw.size())):
+            if last_pos is not None:
+                fw_rect = QRect(last_pos, fw.size())
+                in_any_screen = geo.contains(fw_rect) or any(
+                    s.availableGeometry().contains(fw_rect)
+                    for s in QApplication.screens()
+                )
+            else:
+                in_any_screen = False
+            if in_any_screen:
                 fw.move(last_pos)
             else:
                 fw.move(
@@ -875,7 +855,7 @@ class MainWindow(QMainWindow):
         if not configs:
             all_configured_without_chk = []
             for card in self._task_cards:
-                has_image = bool(card._image_path and os.path.exists(card._image_path))
+                has_image = bool(card._image_path and os.path.isfile(card._image_path))
                 if card._click_on_match:
                     cfg_ok = has_image
                 elif card._multi_region:
@@ -905,6 +885,28 @@ class MainWindow(QMainWindow):
             self._update_remote_status_cache()  # 插入点E2
             return
 
+        # 启动前校验所有启用任务的模板图片可被 OpenCV 正常解码
+        broken_tasks = [
+            cfg["name"]
+            for cfg in configs
+            if image_engine.load_template(cfg["image_path"]) is None
+        ]
+        if broken_tasks:
+            first_name = broken_tasks[0]
+            tip = f"以下任务的模板图片无法解码：{'、'.join(broken_tasks)}"
+            self.sidebar.status_line1.setText("图片无效")
+            self._set_sidebar_icon(1, "alert-triangle", CLR_STATUS_ERR)
+            self.sidebar.status_line2.setText(f"无法解码: {first_name}")
+            self._set_sidebar_icon(2, "image", CLR_STATUS_ERR)
+            self.sidebar.status_line3.setText("请重新上传或截图")
+            self._set_sidebar_icon(3, "timer", CLR_TEXT_SUB)
+            for w in (self.sidebar.status_line2, self.sidebar.status_icon2):
+                w.setToolTip(tip)
+            if self._floating_widget and self._floating_widget.isVisible():
+                self._floating_widget.sync_from_sidebar(self.sidebar)
+            self._update_remote_status_cache()
+            return
+
         # ---- 停止条件处理 ----
         self._stop_by_condition = False
         self._manual_stop = False
@@ -917,17 +919,20 @@ class MainWindow(QMainWindow):
         if effective_sc.get("enabled"):
             warnings: list[str] = []
             cond1 = effective_sc.get("task_exec_count", {})
-            if isinstance(cond1, dict) and cond1.get("enabled"):
-                task_name = cond1.get("task_name", "")
-                config_names = [c["name"] for c in configs]
-                if task_name not in config_names:
-                    warnings.append(f"条件一引用的任务「{task_name}」不存在、未启用或未配置完整，该条件将不会生效")
-                    cond1["enabled"] = False
+            if isinstance(cond1, dict):
+                if cond1.get("enabled"):
+                    task_name = cond1.get("task_name", "")
+                    config_names = [c["name"] for c in configs]
+                    if task_name not in config_names:
+                        warnings.append(f"条件一引用的任务「{task_name}」不存在、未启用或未配置完整，该条件将不会生效")
+                        cond1["enabled"] = False
+                elif self.chk_stop_cond1.isChecked():
+                    warnings.append("条件一未指定有效目标任务或执行次数无效，该条件将不会生效")
             cond3 = effective_sc.get("image_match_stop", {})
-            if isinstance(cond3, dict) and cond3.get("enabled"):
+            if isinstance(cond3, dict) and (cond3.get("enabled") or self.chk_stop_cond3.isChecked()):
                 img_path = cond3.get("image_path", "")
-                if not img_path or not os.path.exists(img_path):
-                    warnings.append("条件三的图片文件不存在或已被移动，该条件将不会生效")
+                if not img_path or not os.path.isfile(img_path):
+                    warnings.append("条件三的图片文件未设置、不存在或已被移动，该条件将不会生效")
                     cond3["enabled"] = False
                 elif image_engine.load_template(img_path) is None:
                     warnings.append("条件三的图片文件无法解码，该条件将不会生效")
@@ -1230,8 +1235,6 @@ class MainWindow(QMainWindow):
                 or card not in self._task_cards):
             return
         card._validate_name()
-        import copy
-        import re
         data = copy.deepcopy(card.to_dict())
         raw_name = data.get("name", "任务").strip() or "任务"
         base_name = re.sub(r"\(\d+\)$", "", raw_name).strip() or "任务"
@@ -1374,6 +1377,24 @@ class MainWindow(QMainWindow):
         # 不防止其他操作。实际使用中 200ms 窗口极小，风险可接受。
         self._card_container.updateGeometry()
         QApplication.processEvents()
+
+        def _finish_move():
+            self._moveAnimating = False
+            self._refresh_move_buttons()
+            running = self.sidebar.is_running()
+            for c in self._task_cards:
+                c.btn_delete.setEnabled(not running)
+                if hasattr(c, "btn_copy"):
+                    c.btn_copy.setEnabled(not running)
+                if hasattr(c, "chk_enabled"):
+                    c.chk_enabled.setEnabled(not running)
+            if card in self._task_cards:
+                self._scroll.ensureWidgetVisible(card)
+
+        if card not in self._task_cards:
+            _finish_move()
+            return
+
         new_pos = card.pos()
         # 6. 如果位置有变化，播放滑动动画
         if old_pos != new_pos:
@@ -1387,31 +1408,11 @@ class MainWindow(QMainWindow):
             anim.setStartValue(old_pos)
             anim.setEndValue(new_pos)
             anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-
-            def on_done():
-                self._moveAnimating = False
-                self._refresh_move_buttons()
-                for c in self._task_cards:
-                    c.btn_delete.setEnabled(not self.sidebar.is_running())
-                    if hasattr(c, "btn_copy"):
-                        c.btn_copy.setEnabled(not self.sidebar.is_running())
-                    if hasattr(c, "chk_enabled"):
-                        c.chk_enabled.setEnabled(not self.sidebar.is_running())
-                self._scroll.ensureWidgetVisible(card)
-
-            anim.finished.connect(on_done)
+            anim.finished.connect(_finish_move)
             anim.start(QPropertyAnimation.DeletionPolicy.DeleteWhenStopped)
             card._move_anim = anim
         else:
-            self._moveAnimating = False
-            self._refresh_move_buttons()
-            for c in self._task_cards:
-                c.btn_delete.setEnabled(not self.sidebar.is_running())
-                if hasattr(c, "btn_copy"):
-                    c.btn_copy.setEnabled(not self.sidebar.is_running())
-                if hasattr(c, "chk_enabled"):
-                    c.chk_enabled.setEnabled(not self.sidebar.is_running())
-            self._scroll.ensureWidgetVisible(card)
+            _finish_move()
 
     def _reorder_all_cards(self) -> None:
         """按 self._task_cards 顺序重建布局."""
@@ -1503,6 +1504,9 @@ class MainWindow(QMainWindow):
 
     def _save_config(self, notify_on_error: bool = False) -> bool:
         self._sync_settings_to_global()
+        if getattr(self, "_config_save_blocked", False):
+            logger.warning("启动时配置文件读取失败且未成功备份，已跳过自动保存以保护磁盘上的原配置文件。")
+            return False
         res = save_config(
             self._global_settings,
             [card.to_dict() for card in self._task_cards],
@@ -1518,10 +1522,17 @@ class MainWindow(QMainWindow):
         return ok
 
     def _load_config(self) -> None:
+        self._config_save_blocked = False
         if load_config is _ORIG_LOAD_CONFIG and config_manager.load_config is _ORIG_LOAD_CONFIG:
-            data, warning_msg = load_config_result()
+            if (load_config_result is _ORIG_LOAD_CONFIG_RESULT
+                    and config_manager.load_config_result is _ORIG_LOAD_CONFIG_RESULT):
+                data, warning_msg, protect_existing = load_config_status()
+            else:
+                data, warning_msg = load_config_result()
+                protect_existing = False
         else:
-            data, warning_msg = load_config(), None
+            data, warning_msg, protect_existing = load_config(), None, False
+        self._config_save_blocked = bool(protect_existing)
         if warning_msg:
             self._startup_config_warning = warning_msg
         if data is None:
@@ -1646,12 +1657,6 @@ class MainWindow(QMainWindow):
             self._floating_widget.close()
             self._floating_widget = None
         self._save_config(notify_on_error=True)
-        import image_engine
         image_engine.close_thread_sct()
         super().closeEvent(event)
-
-
-# ============================================================
-# 程序入口
-# ============================================================
 

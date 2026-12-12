@@ -6,27 +6,26 @@ import logging
 import math
 import os
 import re
-import time
 
-import cv2
-import mss
-import numpy as np
-import overlay_selector
+import image_engine
 from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QPixmap, QIntValidator
+from PyQt6.QtGui import QPixmap
 from PyQt6.QtWidgets import (
-    QApplication, QFileDialog, QWidget, QVBoxLayout, QHBoxLayout,
-    QLabel, QPushButton, QCheckBox, QLineEdit, QSlider, QScrollArea,
-    QFrame, QComboBox, QSizePolicy,
+    QFileDialog, QWidget, QVBoxLayout, QHBoxLayout,
+    QLabel, QCheckBox, QLineEdit, QScrollArea,
+    QFrame, QSizePolicy,
 )
 from config_manager import SCREENSHOTS_DIR, archive_local_image
 from styles.colors import (
-    CLR_TEXT_MAIN, CLR_TEXT_SUB, CLR_CARD_BG, CLR_CARD_BORDER,
-    CLR_BTN_PRIMARY, CLR_BTN_DANGER, CLR_CONTENT_BG,
+    CLR_TEXT_MAIN, CLR_TEXT_SUB, CLR_CARD_BORDER,
+    CLR_BTN_PRIMARY, CLR_CONTENT_BG,
     CLR_STATUS_WARN, CLR_BTN_SUCCESS,
 )
 from styles.icons import IconButton, ICON_BTN
-from pages.utils import make_settings_card, DefaultIntValidator
+from pages.utils import (
+    DefaultIntValidator, NoWheelComboBox, NoWheelSlider,
+    capture_screen_region_image, make_settings_card, safe_int,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -106,7 +105,7 @@ class StopConditionsPage(QWidget):
         self.chk_stop_cond1.toggled.connect(self.on_stop_cond1_toggled)
         c1_row.addWidget(self.chk_stop_cond1)
 
-        self.combo_stop_task = QComboBox()
+        self.combo_stop_task = NoWheelComboBox()
         self.combo_stop_task.setMinimumWidth(100)
         self.combo_stop_task.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.combo_stop_task.setStyleSheet(f"""
@@ -115,7 +114,6 @@ class StopConditionsPage(QWidget):
             QComboBox QAbstractItemView {{ background: white; color: {CLR_TEXT_MAIN};
                 selection-background-color: {CLR_BTN_PRIMARY}; selection-color: white; }}
         """)
-        self.combo_stop_task.wheelEvent = lambda event: event.ignore()
         c1_row.addWidget(self.combo_stop_task)
 
         c1_row.addWidget(QLabel("执行"))
@@ -233,13 +231,12 @@ class StopConditionsPage(QWidget):
         lbl_threshold.setStyleSheet(f"color: {CLR_TEXT_MAIN}; font-size: 12px;")
         c3_slider_layout.addWidget(lbl_threshold)
 
-        self.slider_stop_threshold = QSlider(Qt.Orientation.Horizontal)
+        self.slider_stop_threshold = NoWheelSlider(Qt.Orientation.Horizontal)
         self.slider_stop_threshold.setRange(50, 99)
         self.slider_stop_threshold.setValue(90)
         # 宽度区间：宽窗口下不拉满卡片，窄窗口下也保持可拖长度
         self.slider_stop_threshold.setMinimumWidth(200)
         self.slider_stop_threshold.setMaximumWidth(240)
-        self.slider_stop_threshold.wheelEvent = lambda event: event.ignore()
         self.slider_stop_threshold.valueChanged.connect(
             lambda v: self.label_stop_threshold.setText(f"{v}%")
         )
@@ -355,7 +352,7 @@ class StopConditionsPage(QWidget):
         if not path:
             return
         pixmap = QPixmap(path)
-        if pixmap.isNull():
+        if pixmap.isNull() or image_engine.load_template(path) is None:
             if not self.stop_image_path:
                 self.stop_img_preview.setPixmap(QPixmap())
                 self.stop_img_preview.setText("无效图片")
@@ -363,7 +360,7 @@ class StopConditionsPage(QWidget):
                     "border: 2px dashed #EF5350; color: #EF5350; font-size: 11px;"
                     "border-radius: 6px;"
                 )
-            self.stop_img_preview.setToolTip(f"所选文件无法作为图片加载：{path}")
+            self.stop_img_preview.setToolTip(f"所选文件无法作为识别模板加载（仅支持 PNG/JPG/BMP 等格式）：{path}")
             return
         archived_path = archive_local_image(
             path, default_stem="stop_upload", target_dir=SCREENSHOTS_DIR
@@ -382,43 +379,14 @@ class StopConditionsPage(QWidget):
     def on_stop_img_capture(self) -> None:
         """条件三：截图选取 (BUG-01, BUG-02, BUG-03)."""
         main_win = getattr(self, "_main_win", None) or self.window()
-        state = main_win.prepare_selection_mode() if main_win and hasattr(main_win, "prepare_selection_mode") else None
-        if state is None:
+        save_path = capture_screen_region_image(
+            main_win,
+            prompt="拖拽鼠标划定停止条件识别图, 按 Esc 取消",
+            filename_prefix="stop_capture",
+            save_dir=SCREENSHOTS_DIR,
+        )
+        if not save_path:
             return
-        img = None
-        try:
-            result, cropped = overlay_selector.get_region_with_image(prompt="拖拽鼠标划定停止条件识别图, 按 Esc 取消")
-            if result is not None:
-                if cropped is not None:
-                    img = cropped
-                else:
-                    QApplication.processEvents()
-                    time.sleep(0.05)
-                    x, y, w, h = result
-                    try:
-                        with mss.mss() as sct:
-                            monitor = {"top": y, "left": x, "width": w, "height": h}
-                            sct_img = sct.grab(monitor)
-                            img = np.ascontiguousarray(np.array(sct_img)[:, :, :3])
-                    except Exception as e:
-                        logger.error(f"截图捕获失败: {e}")
-        finally:
-            if main_win and state and hasattr(main_win, "restore_after_selection"):
-                main_win.restore_after_selection(state)
-
-        if img is None:
-            return
-
-        save_dir = SCREENSHOTS_DIR
-        os.makedirs(save_dir, exist_ok=True)
-        timestamp = int(time.time() * 1000)
-        save_path = os.path.join(save_dir, f"stop_capture_{timestamp}.png")
-        # imwrite 不支持中文路径，改用 imencode + tofile（numpy 原生写入支持中文）
-        success, encoded = cv2.imencode(".png", img)
-        if not success:
-            logger.error("停止图片截图编码失败")
-            return
-        encoded.tofile(save_path)
         self.stop_image_path = save_path
         pixmap = QPixmap(save_path)
         self.stop_img_preview.setPixmap(pixmap.scaled(
@@ -428,6 +396,7 @@ class StopConditionsPage(QWidget):
         self.stop_img_preview.setStyleSheet(
             f"border: 1px solid {CLR_CARD_BORDER}; border-radius: 6px;"
         )
+        self.stop_img_preview.setToolTip("")
 
 
     def refresh_task_combo(self, task_names: list[str]) -> None:
@@ -445,6 +414,7 @@ class StopConditionsPage(QWidget):
                 self.chk_stop_cond1.blockSignals(True)
                 self.chk_stop_cond1.setChecked(False)
                 self.chk_stop_cond1.blockSignals(False)
+                self.on_stop_cond1_toggled(False)
                 logger.warning(f"停止条件引用的任务「{current}」已不存在，已自动取消条件一勾选")
         else:
             self.combo_stop_task.setPlaceholderText("暂无任务")
@@ -547,14 +517,6 @@ class StopConditionsPage(QWidget):
                 return
             sc = {}
 
-        def _safe_int(val, default: int) -> int:
-            if isinstance(val, bool) or val is None:
-                return default
-            try:
-                return int(val)
-            except (ValueError, TypeError, OverflowError):
-                return default
-
         def _safe_threshold(val, default: int = 90) -> int:
             if isinstance(val, bool) or val is None:
                 return default
@@ -577,7 +539,7 @@ class StopConditionsPage(QWidget):
             self.chk_stop_cond1.blockSignals(True)
             self.chk_stop_cond1.setChecked(bool(tc.get("enabled", False)))
             self.chk_stop_cond1.blockSignals(False)
-            count = _safe_int(tc.get("count"), 5)
+            count = safe_int(tc.get("count"), 5)
             self.edit_stop_exec_count.setText(str(count if count > 0 else 5))
             raw_name = tc.get("task_name")
             task_name = raw_name.strip() if isinstance(raw_name, str) else ""
@@ -600,7 +562,7 @@ class StopConditionsPage(QWidget):
             self.chk_stop_cond2.blockSignals(True)
             self.chk_stop_cond2.setChecked(bool(rl.get("enabled", False)))
             self.chk_stop_cond2.blockSignals(False)
-            run_minutes = _safe_int(rl.get("minutes"), 10)
+            run_minutes = safe_int(rl.get("minutes"), 10)
             self.edit_stop_run_minutes.setText(str(run_minutes if run_minutes > 0 else 10))
 
             raw_ims = sc.get("image_match_stop")
@@ -662,7 +624,7 @@ class StopConditionsPage(QWidget):
             self.chk_stop_cond4.blockSignals(True)
             self.chk_stop_cond4.setChecked(bool(nmt.get("enabled", False)))
             self.chk_stop_cond4.blockSignals(False)
-            idle_minutes = _safe_int(nmt.get("minutes"), 5)
+            idle_minutes = safe_int(nmt.get("minutes"), 5)
             self.edit_stop_idle_minutes.setText(str(idle_minutes if idle_minutes > 0 else 5))
 
             self.validate_inputs()

@@ -2,10 +2,48 @@
 pages 共享辅助函数 (pages/utils.py)
 """
 
-from PyQt6.QtGui import QColor, QIntValidator
-from PyQt6.QtWidgets import QFrame, QVBoxLayout, QLabel, QGraphicsDropShadowEffect
+import logging
+import os
+import time
 
+import cv2
+import mss
+import numpy as np
+from PyQt6.QtGui import QColor, QIntValidator
+from PyQt6.QtWidgets import (
+    QApplication, QComboBox, QFrame, QGraphicsDropShadowEffect,
+    QLabel, QSlider, QVBoxLayout,
+)
+
+import overlay_selector
+from config_manager import _write_bytes_atomic
 from styles.colors import CLR_CARD_BG, CLR_CARD_BORDER, CLR_TEXT_MAIN
+
+logger = logging.getLogger(__name__)
+
+
+def safe_int(value, default: int = 0) -> int:
+    """安全解析整数，显式排除 bool 与 None，异常时返回默认值。"""
+    if isinstance(value, bool) or value is None:
+        return default
+    try:
+        return int(value)
+    except (ValueError, TypeError, OverflowError):
+        return default
+
+
+class NoWheelComboBox(QComboBox):
+    """滚轮事件交给父级滚动区域处理，避免滚动页面时误改选项。"""
+
+    def wheelEvent(self, event) -> None:
+        event.ignore()
+
+
+class NoWheelSlider(QSlider):
+    """滚轮事件交给父级滚动区域处理，避免滚动页面时误改滑块数值。"""
+
+    def wheelEvent(self, event) -> None:
+        event.ignore()
 
 
 class DefaultIntValidator(QIntValidator):
@@ -29,16 +67,21 @@ class DefaultIntValidator(QIntValidator):
 
 
 # 模块级计数器，保证所有卡片 objectName 全局唯一
-_settings_card_counter = 0
+_card_counters: dict[str, int] = {}
 
 
-def make_settings_card(title_text: str) -> tuple[QFrame, QVBoxLayout]:
-    """创建带阴影的设置分组卡片。供 StopConditionsPage 和 SettingsPage 共用。"""
-    global _settings_card_counter
-    _settings_card_counter += 1
-    card_id = f"settings_card_{_settings_card_counter}"
+def make_card(
+    title_text: str,
+    *,
+    prefix: str = "settings_card",
+    frame_cls: type[QFrame] = QFrame,
+    min_header_zero: bool = False,
+) -> tuple[QFrame, QVBoxLayout]:
+    """创建带统一阴影与边框的分组卡片（供设置页、停止条件页、远程监控页与数据看板共用）。"""
+    _card_counters[prefix] = _card_counters.get(prefix, 0) + 1
+    card_id = f"{prefix}_{_card_counters[prefix]}"
 
-    card = QFrame()
+    card = frame_cls()
     card.setObjectName(card_id)
     card.setStyleSheet(f"""
         #{card_id} {{
@@ -58,9 +101,78 @@ def make_settings_card(title_text: str) -> tuple[QFrame, QVBoxLayout]:
     card_layout.setSpacing(6)
 
     header = QLabel(title_text)
-    header.setStyleSheet(
-        f"font-size: 13px; font-weight: bold; color: {CLR_TEXT_MAIN};"
-    )
+    if min_header_zero:
+        header.setMinimumWidth(0)
+        header.setStyleSheet(
+            f"QLabel {{ font-size: 13px; font-weight: bold; color: {CLR_TEXT_MAIN}; }}"
+        )
+    else:
+        header.setStyleSheet(
+            f"font-size: 13px; font-weight: bold; color: {CLR_TEXT_MAIN};"
+        )
     card_layout.addWidget(header)
 
     return card, card_layout
+
+
+def make_settings_card(title_text: str) -> tuple[QFrame, QVBoxLayout]:
+    """创建带阴影的设置分组卡片。供 StopConditionsPage、SettingsPage 和 RemoteMonitorPage 共用。"""
+    return make_card(title_text, prefix="settings_card")
+
+
+def capture_screen_region_image(
+    main_win,
+    prompt: str,
+    filename_prefix: str,
+    save_dir: str,
+) -> str | None:
+    """
+    通过全屏框选器截取屏幕区域并原子保存为 PNG 模板图。
+    返回保存路径，取消或失败时返回 None。
+    """
+    state = (
+        main_win.prepare_selection_mode()
+        if main_win and hasattr(main_win, "prepare_selection_mode")
+        else None
+    )
+    if state is None:
+        return None
+    img = None
+    try:
+        result, cropped = overlay_selector.get_region_with_image(prompt=prompt)
+        if result is not None:
+            if cropped is not None:
+                img = cropped
+            else:
+                QApplication.processEvents()
+                time.sleep(0.05)
+                x, y, w, h = result
+                try:
+                    with mss.mss() as sct:
+                        monitor = {"top": y, "left": x, "width": w, "height": h}
+                        sct_img = sct.grab(monitor)
+                        bgra = np.frombuffer(sct_img.bgra, dtype=np.uint8).reshape(
+                            sct_img.height, sct_img.width, 4
+                        )
+                        img = cv2.cvtColor(bgra, cv2.COLOR_BGRA2BGR)
+                except Exception as e:
+                    logger.error(f"截图捕获失败: {e}")
+    finally:
+        if main_win and state and hasattr(main_win, "restore_after_selection"):
+            main_win.restore_after_selection(state)
+
+    if img is None:
+        return None
+
+    timestamp = int(time.time() * 1000)
+    save_path = os.path.join(save_dir, f"{filename_prefix}_{timestamp}.png")
+    success, encoded = cv2.imencode(".png", img)
+    if not success:
+        logger.error("截图编码失败")
+        return None
+    try:
+        _write_bytes_atomic(save_path, encoded.tobytes())
+    except Exception as e:
+        logger.error(f"保存截图失败: {e}")
+        return None
+    return save_path

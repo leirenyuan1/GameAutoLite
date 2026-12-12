@@ -14,6 +14,17 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
 )
 
+from styles.colors import (
+    CLR_BTN_PRIMARY,
+    CLR_CARD_BG,
+    CLR_CARD_BORDER,
+    CLR_CONTENT_BG,
+    CLR_STATUS_ERR,
+    CLR_TEXT_MAIN,
+    CLR_TEXT_SUB,
+)
+from styles.qss import get_tooltip_qss
+
 # keyboard 库使用的键名映射（Qt 键码 → keyboard 键名）
 # 必须包含 A-Z 字母键，否则 Windows 中文输入法(IME)激活时无法捕获字母键
 _KEY_MAP = {
@@ -35,6 +46,7 @@ _KEY_MAP = {
     Qt.Key.Key_F12: "f12",
     Qt.Key.Key_Space: "space",
     Qt.Key.Key_Tab: "tab",
+    Qt.Key.Key_Backtab: "tab",
     Qt.Key.Key_Backspace: "backspace",
     Qt.Key.Key_Delete: "delete",
     Qt.Key.Key_Escape: "escape",
@@ -89,42 +101,94 @@ class HotkeyCaptureDialog(QDialog):
         :param parent: 父窗口
         """
         super().__init__(parent)
+        self.setObjectName("hotkey_capture_dialog")
         self.setWindowTitle("捕获快捷键")
-        self.setFixedSize(320, 160)
+        self.setFixedSize(330, 176)
+        self.setStyleSheet(f"""
+            #hotkey_capture_dialog {{
+                background: {CLR_CARD_BG};
+            }}
+            {get_tooltip_qss()}
+        """)
         self._existing_keys = [k.lower() for k in (existing_keys or []) if isinstance(k, str)]
         self._captured_keys: set[str] = set()
         self._hotkey_string: str = ""
         self._releasing_combo: bool = False
 
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setSpacing(8)
 
         self._label_title = QLabel("请按下快捷键...")
         self._label_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._label_title.setStyleSheet(
+            f"color: {CLR_TEXT_MAIN}; font-size: 13px; font-weight: bold;"
+        )
         layout.addWidget(self._label_title)
 
         self._label_display = QLabel("等待输入中...")
         self._label_display.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._label_display.setStyleSheet(
-            "border: 2px dashed #999; padding: 15px; font-size: 14px;"
-        )
+        self._label_display.setStyleSheet(f"""
+            QLabel {{
+                background: {CLR_CONTENT_BG};
+                border: 2px dashed {CLR_CARD_BORDER};
+                border-radius: 8px;
+                padding: 14px;
+                font-size: 14px;
+                font-weight: bold;
+                color: {CLR_BTN_PRIMARY};
+            }}
+        """)
         layout.addWidget(self._label_display)
 
         self._label_error = QLabel("")
-        self._label_error.setStyleSheet("color: red; font-size: 12px;")
+        self._label_error.setStyleSheet(f"color: {CLR_STATUS_ERR}; font-size: 12px;")
         self._label_error.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(self._label_error)
 
         btn_layout = QHBoxLayout()
+        btn_layout.setSpacing(8)
         self._btn_confirm = QPushButton("确定")
+        self._btn_confirm.setAutoDefault(False)
+        self._btn_confirm.setDefault(False)
+        self._btn_confirm.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._btn_confirm.setEnabled(False)
+        self._btn_confirm.setStyleSheet(f"""
+            QPushButton {{
+                background: {CLR_BTN_PRIMARY}; color: #FFFFFF;
+                border: none; border-radius: 6px; padding: 6px 16px;
+                font-size: 12px; font-weight: bold;
+            }}
+            QPushButton:hover {{ background: #1E88E5; }}
+            QPushButton:disabled {{
+                background: #D6E9FA; color: {CLR_TEXT_SUB};
+            }}
+        """)
         self._btn_confirm.clicked.connect(self._on_confirm)
         btn_layout.addWidget(self._btn_confirm)
         btn_cancel = QPushButton("取消")
+        btn_cancel.setAutoDefault(False)
+        btn_cancel.setDefault(False)
+        btn_cancel.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        btn_cancel.setStyleSheet(f"""
+            QPushButton {{
+                background: {CLR_CARD_BG}; color: {CLR_TEXT_MAIN};
+                border: 1px solid {CLR_CARD_BORDER}; border-radius: 6px;
+                padding: 6px 16px; font-size: 12px;
+            }}
+            QPushButton:hover {{
+                border-color: {CLR_BTN_PRIMARY}; color: {CLR_BTN_PRIMARY};
+            }}
+        """)
         btn_cancel.clicked.connect(self.reject)
         btn_layout.addWidget(btn_cancel)
         layout.addLayout(btn_layout)
 
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+
+    def focusNextPrevChild(self, _next: bool) -> bool:
+        """禁止 Tab / Shift+Tab 切换焦点，确保组合键完整进入 keyPressEvent."""
+        return False
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
         if event.isAutoRepeat():

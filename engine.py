@@ -99,6 +99,16 @@ class EngineThread(QThread):
         except (ValueError, TypeError, OverflowError):
             return 0.0
 
+    @staticmethod
+    def _safe_positive_int(val) -> int:
+        if isinstance(val, bool) or val is None:
+            return 0
+        try:
+            num = int(val)
+            return num if num > 0 else 0
+        except (ValueError, TypeError, OverflowError):
+            return 0
+
     def _check_time_deadlines(
         self,
         sc_enabled: bool,
@@ -169,19 +179,37 @@ class EngineThread(QThread):
         )
 
     def run(self) -> None:
+        start_mono = time.monotonic()
+        # 遥测增量计数器与节流时间戳
+        cycle_scan_delta = 0
+        cycle_scan_cost_ms = 0.0
+        last_scan_cost_ms = 0.0
+        last_stats_emit_mono = start_mono
+
+        def _record_scan(cost_ms: float) -> None:
+            nonlocal cycle_scan_delta, cycle_scan_cost_ms, last_scan_cost_ms, last_stats_emit_mono
+            cycle_scan_delta += 1
+            cycle_scan_cost_ms += cost_ms
+            last_scan_cost_ms = cost_ms
+
+            now_mono = time.monotonic()
+            if now_mono - last_stats_emit_mono >= 0.5 and cycle_scan_delta > 0:
+                self.stats_updated.emit({
+                    "run_id": self._run_id,
+                    "scan_delta": cycle_scan_delta,
+                    "scan_cost_delta_ms": cycle_scan_cost_ms,
+                    "last_cost_ms": last_scan_cost_ms,
+                    "elapsed_sec": now_mono - start_mono,
+                })
+                cycle_scan_delta = 0
+                cycle_scan_cost_ms = 0.0
+                last_stats_emit_mono = now_mono
+
         try:
             self._emit_state("scanning", "运行中...")
-            start_mono = time.monotonic()
             task_match_counts: dict[str, int] = {}
             last_match_mono = start_mono
             stop_image_template = None
-            matched = False
-
-            # 遥测增量计数器与节流时间戳
-            cycle_scan_delta = 0
-            cycle_scan_cost_ms = 0.0
-            last_scan_cost_ms = 0.0
-            last_stats_emit_mono = start_mono
 
             sc = self._stop_conditions
             sc_enabled = sc.get("enabled", False)
@@ -190,8 +218,8 @@ class EngineThread(QThread):
             cond3 = sc.get("image_match_stop", {})
             cond4 = sc.get("no_match_timeout", {})
 
-            # 预加载条件三的模板
-            if cond3.get("enabled"):
+            # 预加载条件三的模板（仅在总开关和条件三均开启时加载）
+            if sc_enabled and cond3.get("enabled"):
                 img_path = cond3.get("image_path", "")
                 if img_path:
                     stop_image_template = image_engine.load_template(img_path)
@@ -230,6 +258,7 @@ class EngineThread(QThread):
 
                 # 2. 按列表从上到下顺序扫描
                 matched = False
+                scan_recorded = False
                 result = None
                 for cfg in self._task_configs:
                     if self._stop_event.is_set():
@@ -252,24 +281,11 @@ class EngineThread(QThread):
                         rx, ry, rw, rh = result[:4]
                         score = result[4]
 
-                        # 纯扫描耗时统计终点：严格在延迟/移动/点击前采样
-                        cost_ms = (time.perf_counter() - t_scan_start) * 1000.0
-                        cycle_scan_delta += 1
-                        cycle_scan_cost_ms += cost_ms
-                        last_scan_cost_ms = cost_ms
-
-                        now_mono = time.monotonic()
-                        if now_mono - last_stats_emit_mono >= 0.5 and cycle_scan_delta > 0:
-                            self.stats_updated.emit({
-                                "run_id": self._run_id,
-                                "scan_delta": cycle_scan_delta,
-                                "scan_cost_delta_ms": cycle_scan_cost_ms,
-                                "last_cost_ms": last_scan_cost_ms,
-                                "elapsed_sec": now_mono - start_mono,
-                            })
-                            cycle_scan_delta = 0
-                            cycle_scan_cost_ms = 0.0
-                            last_stats_emit_mono = now_mono
+                        # 纯扫描耗时统计终点：每帧仅计一次，且严格在延迟/移动/点击前采样
+                        if not scan_recorded:
+                            cost_ms = (time.perf_counter() - t_scan_start) * 1000.0
+                            scan_recorded = True
+                            _record_scan(cost_ms)
 
                         # 3. 匹配成功 → 随机延迟（受运行时限截止截断）
                         _dmin, _dmax = cfg["delay_min"], cfg["delay_max"]
@@ -364,14 +380,15 @@ class EngineThread(QThread):
                         if sc_enabled and cond1.get("enabled"):
                             task_name = cfg["name"]
                             target_name = cond1.get("task_name", "")
-                            if task_name == target_name:
+                            target_count = self._safe_positive_int(cond1.get("count"))
+                            if target_count > 0 and task_name == target_name:
                                 task_match_counts[task_name] = task_match_counts.get(task_name, 0) + 1
-                                if task_match_counts[task_name] >= cond1["count"]:
+                                if task_match_counts[task_name] >= target_count:
                                     self._emit_stop_condition(
                                         "task_exec_count",
-                                        f"「{task_name}」已执行 {cond1['count']} 次，自动停止",
+                                        f"「{task_name}」已执行 {target_count} 次，自动停止",
                                         task_name=task_name,
-                                        count=cond1["count"],
+                                        count=target_count,
                                     )
                                     self._stop_event.set()
                                     break
@@ -381,41 +398,28 @@ class EngineThread(QThread):
                         ):
                             break
 
-                        # 5. 点击后冷却（受运行时限截止截断）
-                        self._emit_state(
-                            "cooldown",
-                            f"点击完成, 冷却 {cooldown_ms}ms",
-                            task_name=cfg["name"],
-                            cooldown_ms=cooldown_ms,
-                        )
-                        if cooldown_ms > 0 and self._sleep_until_or_stop(
-                            cooldown_ms / 1000.0,
-                            sc_enabled, cond2, cond4, start_mono, last_match_mono,
-                            include_idle=False,
-                        ):
-                            break
+                        # 5. 点击后冷却（受运行时限截止截断；冷却为 0ms 时不发射多余状态）
+                        if cooldown_ms > 0:
+                            self._emit_state(
+                                "cooldown",
+                                f"点击完成, 冷却 {cooldown_ms}ms",
+                                task_name=cfg["name"],
+                                cooldown_ms=cooldown_ms,
+                            )
+                            if self._sleep_until_or_stop(
+                                cooldown_ms / 1000.0,
+                                sc_enabled, cond2, cond4, start_mono, last_match_mono,
+                                include_idle=False,
+                            ):
+                                break
 
                         # 6. 本轮结束, 跳出任务循环, 回到步骤1
                         break
 
                 if not matched and not self._stop_event.is_set():
-                    cost_ms = (time.perf_counter() - t_scan_start) * 1000.0
-                    cycle_scan_delta += 1
-                    cycle_scan_cost_ms += cost_ms
-                    last_scan_cost_ms = cost_ms
-
-                    now_mono = time.monotonic()
-                    if now_mono - last_stats_emit_mono >= 0.5 and cycle_scan_delta > 0:
-                        self.stats_updated.emit({
-                            "run_id": self._run_id,
-                            "scan_delta": cycle_scan_delta,
-                            "scan_cost_delta_ms": cycle_scan_cost_ms,
-                            "last_cost_ms": last_scan_cost_ms,
-                            "elapsed_sec": now_mono - start_mono,
-                        })
-                        cycle_scan_delta = 0
-                        cycle_scan_cost_ms = 0.0
-                        last_stats_emit_mono = now_mono
+                    if not scan_recorded:
+                        cost_ms = (time.perf_counter() - t_scan_start) * 1000.0
+                        _record_scan(cost_ms)
 
                     self._emit_state("scanning", "运行中...")
                     if self._scan_interval > 0:
@@ -425,22 +429,19 @@ class EngineThread(QThread):
                             include_idle=True,
                         ):
                             break
-
+        except Exception as e:
+            logger.exception(f"引擎线程异常退出: {e}")
+        finally:
             # 循环退出后若有余量，缓存到实例属性供主线程原子结算，无需重复 emit 避免多线程时序下重复累加
             if cycle_scan_delta > 0:
-                delta_pkt = {
+                self.final_stats_delta = {
                     "run_id": self._run_id,
                     "scan_delta": cycle_scan_delta,
                     "scan_cost_delta_ms": cycle_scan_cost_ms,
                     "last_cost_ms": last_scan_cost_ms,
                     "elapsed_sec": time.monotonic() - start_mono,
                 }
-                self.final_stats_delta = delta_pkt
-                cycle_scan_delta = 0
-                cycle_scan_cost_ms = 0.0
-
             self._emit_state("stopped", "已停止")
-        finally:
             image_engine.close_thread_sct()
 
     def _sleep_interruptible(self, seconds: float) -> None:

@@ -103,6 +103,8 @@ class _OverlayWidget(QWidget):
     # ---- 鼠标事件 ----
 
     def mousePressEvent(self, event) -> None:
+        if event.button() != Qt.MouseButton.LeftButton:
+            return
         self._start_pos = event.pos()
         self._end_pos = event.pos()
         self._cursor_pos = event.pos()
@@ -116,6 +118,8 @@ class _OverlayWidget(QWidget):
         self.update()
 
     def mouseReleaseEvent(self, event) -> None:
+        if event.button() != Qt.MouseButton.LeftButton:
+            return
         if self._dragging:
             self._end_pos = event.pos()
             self._cursor_pos = event.pos()
@@ -228,9 +232,10 @@ class _OverlayWidget(QWidget):
 
         flags = Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop
 
-        # 黑色描边: 先绘制略粗的黑色文字作为背景描边
-        painter.setPen(QPen(QColor(0, 0, 0, 200), 3))
-        painter.drawText(text_rect, flags, text)
+        # 黑色描边: 8 方向 1px 偏移绘制，避免 QPen 线宽对 drawText 无效的问题
+        painter.setPen(QColor(0, 0, 0, 210))
+        for dx, dy in ((-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)):
+            painter.drawText(text_rect.translated(dx, dy), flags, text)
         # 白色文字: 覆盖在上层
         painter.setPen(QColor(255, 255, 255))
         painter.drawText(text_rect, flags, text)

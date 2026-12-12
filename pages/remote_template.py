@@ -108,7 +108,7 @@ MOBILE_HTML_TEMPLATE = """<!DOCTYPE html>
         </div>
     </div>
 
-    <div class="card">
+    <div class="card auth-only" style="display: none;">
         <div class="status-row">
             <span class="status-icon" id="icon1"></span>
             <span class="status-text" id="line1">加载中...</span>
@@ -127,11 +127,11 @@ MOBILE_HTML_TEMPLATE = """<!DOCTYPE html>
         </div>
     </div>
 
-    <div class="card">
+    <div class="card auth-only" style="display: none;">
         <button class="btn btn-start" id="toggle-btn" onclick="toggleEngine()">开始</button>
     </div>
 
-    <div class="card">
+    <div class="card auth-only" style="display: none;">
         <div style="text-align: center; font-size: 14px; margin-bottom: 8px;">刷新频率</div>
         <div class="frequency-selector">
             <button class="freq-btn" onclick="setFrequency(1000, this)">1秒</button>
@@ -140,9 +140,10 @@ MOBILE_HTML_TEMPLATE = """<!DOCTYPE html>
         </div>
     </div>
 
-    <div class="card">
+    <div class="card auth-only" style="display: none;">
         <button class="btn btn-screenshot" id="screenshot-btn" onclick="loadScreenshot()">查看屏幕</button>
-        <img id="screenshot" alt="屏幕截图" onerror="this.alt='截图失败，请重试'">
+        <div id="screenshot-error" style="display: none; margin-top: 8px; text-align: center; font-size: 13px; color: #EF5350;"></div>
+        <img id="screenshot" alt="屏幕截图">
     </div>
 
     <script>
@@ -177,6 +178,16 @@ MOBILE_HTML_TEMPLATE = """<!DOCTYPE html>
             timer = setInterval(updateStatus, refreshInterval);
         }
 
+        function setAuthCardsVisible(visible) {
+            document.querySelectorAll('.auth-only').forEach(el => {
+                el.style.display = visible ? 'block' : 'none';
+            });
+            if (!visible) {
+                const stopCard = document.getElementById('stop-card');
+                if (stopCard) stopCard.style.display = 'none';
+            }
+        }
+
         function enterTokenScreen(msg, clearToken = false) {
             authState = 'idle';
             stopPolling();
@@ -187,6 +198,7 @@ MOBILE_HTML_TEMPLATE = """<!DOCTYPE html>
                     try { history.replaceState(null, '', location.pathname); } catch (e) {}
                 }
             }
+            setAuthCardsVisible(false);
             document.getElementById('token-card').style.display = 'block';
             document.getElementById('token-input').value = token || '';
             const bar = document.getElementById('status-bar');
@@ -245,6 +257,7 @@ MOBILE_HTML_TEMPLATE = """<!DOCTYPE html>
                     if (!data) return;
                     safeSetToken(token);
                     document.getElementById('token-card').style.display = 'none';
+                    setAuthCardsVisible(true);
                     authState = 'valid';
                     renderStatus(data);
                     startPolling();
@@ -284,6 +297,12 @@ MOBILE_HTML_TEMPLATE = """<!DOCTYPE html>
         }
 
         function fetchWithTimeout(url, options = {}, timeout = 3000) {
+            if (typeof AbortController !== 'undefined') {
+                const controller = new AbortController();
+                const timerId = setTimeout(() => controller.abort(), timeout);
+                const opts = Object.assign({}, options, { signal: controller.signal });
+                return fetch(url, opts).finally(() => clearTimeout(timerId));
+            }
             return Promise.race([
                 fetch(url, options),
                 new Promise((_, reject) =>
@@ -292,7 +311,10 @@ MOBILE_HTML_TEMPLATE = """<!DOCTYPE html>
             ]);
         }
 
+        let statusInFlight = false;
         function updateStatus() {
+            if (statusInFlight) return;
+            statusInFlight = true;
             fetchWithTimeout('/status', { headers: authHeaders() }, 2000)
                 .then(r => {
                     if (r.status === 401) { enterTokenScreen('令牌无效或已过期', true); return null; }
@@ -307,7 +329,8 @@ MOBILE_HTML_TEMPLATE = """<!DOCTYPE html>
                     const bar = document.getElementById('status-bar');
                     bar.textContent = '连接断开，正在尝试重连...';
                     bar.style.color = '#EF5350';
-                });
+                })
+                .finally(() => { statusInFlight = false; });
         }
 
         function toggleEngine() {
@@ -334,13 +357,30 @@ MOBILE_HTML_TEMPLATE = """<!DOCTYPE html>
 
         // 截图: fetch+blob（img 无法携带 header; blob URL 天然绕过 HTTP 缓存, 无需 ?t= 参数）
         let screenshotUrl = null;
+        function showScreenshotError(msg) {
+            const img = document.getElementById('screenshot');
+            if (img) img.style.display = 'none';
+            const errEl = document.getElementById('screenshot-error');
+            if (errEl) {
+                errEl.textContent = msg || '截图失败，请重试';
+                errEl.style.display = 'block';
+            }
+        }
+        function clearScreenshotError() {
+            const errEl = document.getElementById('screenshot-error');
+            if (errEl) {
+                errEl.textContent = '';
+                errEl.style.display = 'none';
+            }
+        }
         function loadScreenshot() {
             const btn = document.getElementById('screenshot-btn');
             const img = document.getElementById('screenshot');
+            clearScreenshotError();
             btn.innerHTML = icon('hourglass', 16) + ' 加载中...';
             btn.disabled = true;
 
-            fetch('/screenshot', { headers: authHeaders() })
+            fetchWithTimeout('/screenshot', { headers: authHeaders() }, 8000)
                 .then(r => {
                     if (r.status === 401) { enterTokenScreen('令牌无效或已过期', true); throw new Error('unauthorized'); }
                     if (!r.ok) throw new Error('http ' + r.status);
@@ -349,11 +389,14 @@ MOBILE_HTML_TEMPLATE = """<!DOCTYPE html>
                 .then(blob => {
                     if (screenshotUrl) URL.revokeObjectURL(screenshotUrl);  // 释放上一张
                     screenshotUrl = URL.createObjectURL(blob);
-                    img.onerror = () => { img.alt = '截图失败，请重试'; };
+                    img.onerror = () => showScreenshotError('截图解码失败，请重试');
                     img.src = screenshotUrl;
                     img.style.display = 'block';
                 })
-                .catch(() => { img.alt = '截图失败，请重试'; img.style.display = 'block'; })
+                .catch(err => {
+                    if (err && err.message === 'unauthorized') return;
+                    showScreenshotError(err && err.name === 'AbortError' ? '截图超时，请检查网络后重试' : '截图失败，请重试');
+                })
                 .finally(() => {
                     btn.innerHTML = icon('camera', 16) + ' 查看屏幕';
                     btn.disabled = false;

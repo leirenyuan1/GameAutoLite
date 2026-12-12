@@ -9,7 +9,7 @@ from PyQt6.QtWidgets import (
 )
 
 from styles.colors import (
-    CLR_SIDEBAR_ACT, CLR_CARD_BORDER, CLR_TEXT_SUB,
+    CLR_SIDEBAR_BG, CLR_SIDEBAR_ACT, CLR_CARD_BORDER, CLR_TEXT_SUB,
     CLR_BTN_SUCCESS, CLR_BTN_DANGER,
 )
 from styles.icons import set_label_icon, button_icon, ICON_BTN, ICON_STATUS, ICON_LOGO
@@ -27,8 +27,16 @@ class SideBar(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.setObjectName("sidebar")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setFixedWidth(130)
         self._running = False
+        self.setStyleSheet(f"""
+            #sidebar {{
+                background: {CLR_SIDEBAR_BG};
+                border-right: 1px solid {CLR_CARD_BORDER};
+            }}
+        """)
         self._setup_ui()
 
     def _setup_ui(self) -> None:
@@ -176,9 +184,4 @@ class SideBar(QWidget):
     def is_running(self) -> bool:
         """引擎运行状态（唯一权威, 禁止从按钮文本推断）. """
         return self._running
-
-
-# ============================================================
-# 悬浮状态卡片（最小化时显示）
-# ============================================================
 

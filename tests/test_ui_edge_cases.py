@@ -1,10 +1,7 @@
 """主窗口、浮窗坐标记忆、代次过滤、部分点击与选区防护边界测试。"""
 import os
-import tempfile
 import time
 import unittest
-from contextlib import ExitStack
-from importlib import import_module
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -13,6 +10,11 @@ os.environ["QT_QPA_PLATFORM"] = "offscreen"
 from PyQt6.QtCore import QCoreApplication, QEvent, QPoint
 from PyQt6.QtWidgets import QApplication
 
+try:
+    from _test_helpers import setup_isolated_env
+except ImportError:
+    from tests._test_helpers import setup_isolated_env
+
 
 class UIEdgeCasesTests(unittest.TestCase):
     @classmethod
@@ -20,35 +22,9 @@ class UIEdgeCasesTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self):
-        self.stack = ExitStack()
-        self.addCleanup(self.stack.close)
-        tmp = self.stack.enter_context(tempfile.TemporaryDirectory(prefix="gal_ui_edge_"))
-        import config_manager
-
-        replacements = {
-            "CONFIG_FILE": os.path.join(tmp, "config.json"),
-            "SCREENSHOTS_DIR": os.path.join(tmp, "screenshots"),
-            "load_config": Mock(return_value=None),
-            "save_config": Mock(return_value=True),
-        }
-        for name, val in replacements.items():
-            self.stack.enter_context(patch.object(config_manager, name, val))
-
-        from hotkey_manager import HotkeyManager
-        for name, val in {
-            "register_all": [],
-            "unregister_all": None,
-            "add_hotkey": True,
-            "remove_hotkey": None,
-        }.items():
-            self.stack.enter_context(patch.object(HotkeyManager, name, return_value=val))
-
-        for mod_name in ("pages.stop_conditions_page", "widgets.task_card", "main_window"):
-            mod = import_module(mod_name)
-            for name, val in replacements.items():
-                if hasattr(mod, name):
-                    self.stack.enter_context(patch.object(mod, name, val))
-
+        self.stack, self.tmp, self.cfg_path, self.shots_dir = setup_isolated_env(
+            self, prefix="gal_ui_edge_"
+        )
         from main_window import MainWindow
         self.win = MainWindow()
 
@@ -129,6 +105,85 @@ class UIEdgeCasesTests(unittest.TestCase):
         self.assertEqual(dp._session["task_stats"]["连击任务"]["clicks"], 2)
         self.assertEqual(dp._session["task_stats"]["连击任务"]["matches"], 0)
         self.assertEqual(dp._session["task_stats"]["连击任务"]["total_score"], 0.0)
+
+    def test_stop_cond1_disables_inputs_when_target_task_removed(self):
+        page = self.win._stop_conditions_page
+        page.refresh_task_combo(["任务1", "任务2"])
+        page.chk_stop_enabled.setChecked(True)
+        page.chk_stop_cond1.setChecked(True)
+        page.combo_stop_task.setCurrentText("任务1")
+        self.assertTrue(page.combo_stop_task.isEnabled())
+        self.assertTrue(page.edit_stop_exec_count.isEnabled())
+
+        page.refresh_task_combo(["任务2"])
+        self.assertFalse(page.chk_stop_cond1.isChecked())
+        self.assertFalse(page.combo_stop_task.isEnabled())
+        self.assertFalse(page.edit_stop_exec_count.isEnabled())
+
+    def test_start_engine_warns_when_stop_cond3_checked_without_image(self):
+        from PyQt6.QtGui import QImage
+        import main_window
+
+        img_path = os.path.join(self.shots_dir, "valid_task.png")
+        os.makedirs(self.shots_dir, exist_ok=True)
+        img = QImage(8, 8, QImage.Format.Format_ARGB32)
+        img.fill(0xFF2196F3)
+        self.assertTrue(img.save(img_path, "PNG"))
+
+        card = self.win._task_cards[0]
+        card._image_path = img_path
+        card._click_on_match = True
+        self.win.chk_stop_enabled.setChecked(True)
+        self.win.chk_stop_cond3.setChecked(True)
+        self.win._stop_conditions_page.stop_image_path = None
+
+        with patch.object(main_window.EngineThread, "start"):
+            self.win._start_engine()
+
+        self.assertIn("条件三", self.win.sidebar.nav_stop.toolTip())
+
+    def test_hotkey_capture_dialog_captures_tab_and_space(self):
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtGui import QKeyEvent
+        from widgets.hotkey_capture_dialog import HotkeyCaptureDialog
+
+        dlg = HotkeyCaptureDialog()
+        self.addCleanup(dlg.close)
+        self.assertFalse(dlg.focusNextPrevChild(True))
+        self.assertFalse(dlg._btn_confirm.autoDefault())
+        self.assertEqual(dlg._btn_confirm.focusPolicy(), Qt.FocusPolicy.NoFocus)
+
+        dlg.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Tab, Qt.KeyboardModifier.NoModifier))
+        self.assertEqual(dlg.get_hotkey_string(), "tab")
+        dlg.keyReleaseEvent(QKeyEvent(QEvent.Type.KeyRelease, Qt.Key.Key_Tab, Qt.KeyboardModifier.NoModifier))
+
+        # Shift+Tab 在 Qt 下派发 Key_Backtab，必须正常捕获为 shift+tab
+        dlg.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Shift, Qt.KeyboardModifier.ShiftModifier))
+        dlg.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Backtab, Qt.KeyboardModifier.ShiftModifier))
+        self.assertEqual(dlg.get_hotkey_string(), "shift+tab")
+        self.assertTrue(dlg._btn_confirm.isEnabled())
+        dlg.keyReleaseEvent(QKeyEvent(QEvent.Type.KeyRelease, Qt.Key.Key_Backtab, Qt.KeyboardModifier.ShiftModifier))
+        dlg.keyReleaseEvent(QKeyEvent(QEvent.Type.KeyRelease, Qt.Key.Key_Shift, Qt.KeyboardModifier.NoModifier))
+
+        dlg.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Space, Qt.KeyboardModifier.NoModifier))
+        self.assertEqual(dlg.get_hotkey_string(), "space")
+
+    def test_task_card_invalid_region_clears_stale_region_and_rejects_dir_image(self):
+        from widgets.task_card import CollapsibleTaskCard
+
+        card = CollapsibleTaskCard()
+        self.addCleanup(card.close)
+        card.from_dict({"name": "T", "region": [10, 20, 30, 40]})
+        self.assertEqual(card._region, (10, 20, 30, 40))
+
+        card.from_dict({"name": "T", "region": [10, 20, 0, 40]})
+        self.assertIsNone(card._region)
+        self.assertEqual(card.label_region.text(), "未设定")
+
+        os.makedirs(self.shots_dir, exist_ok=True)
+        card._image_path = self.shots_dir
+        card._click_on_match = True
+        self.assertFalse(card.is_configured())
 
 
 if __name__ == "__main__":

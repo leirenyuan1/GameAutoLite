@@ -5,10 +5,11 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import ctypes
+import sys
 
-from PyQt6.QtCore import Qt, QRect, QPoint, QPropertyAnimation, QEasingCurve
+from PyQt6.QtCore import Qt, QRect, QPropertyAnimation
 from PyQt6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFrame,
+    QApplication, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFrame,
     QPushButton, QSizePolicy, QMenu,
 )
 
@@ -157,36 +158,36 @@ class FloatingWidget(QWidget):
             """)
 
     def set_interactive(self, enabled: bool) -> None:
-        """设置是否可交互（使用 WS_EX_TRANSPARENT 实现真正的鼠标穿透）"""
-        import ctypes
-        hwnd = int(self.winId())
-        GWL_EXSTYLE = -20
-        WS_EX_TRANSPARENT = 0x00000020
-        WS_EX_LAYERED = 0x00080000
-        SWP_FRAMECHANGED = 0x0020
-        SWP_NOACTIVATE = 0x0010
-        SWP_NOMOVE = 0x0002
-        SWP_NOSIZE = 0x0001
-        SWP_NOZORDER = 0x0004
-        HWND_TOPMOST = -1
-
-        style = ctypes.windll.user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+        """设置是否可交互（Windows 下使用 WS_EX_TRANSPARENT 实现真正的鼠标穿透）"""
         if enabled:
-            # 恢复正常模式：接收输入事件
-            style &= ~WS_EX_TRANSPARENT
             self.setCursor(Qt.CursorShape.ArrowCursor)
             self.btn_toggle.setEnabled(True)
         else:
-            # 穿透模式：鼠标事件穿透到下层窗口（包括游戏窗口）
-            style |= WS_EX_TRANSPARENT | WS_EX_LAYERED
             self.btn_toggle.setEnabled(False)
 
-        ctypes.windll.user32.SetWindowLongW(hwnd, GWL_EXSTYLE, style)
-        # 刷新窗口使样式生效
-        ctypes.windll.user32.SetWindowPos(
-            hwnd, HWND_TOPMOST, 0, 0, 0, 0,
-            SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER
-        )
+        if sys.platform == "win32":
+            hwnd = int(self.winId())
+            GWL_EXSTYLE = -20
+            WS_EX_TRANSPARENT = 0x00000020
+            WS_EX_LAYERED = 0x00080000
+            SWP_FRAMECHANGED = 0x0020
+            SWP_NOACTIVATE = 0x0010
+            SWP_NOMOVE = 0x0002
+            SWP_NOSIZE = 0x0001
+            SWP_NOZORDER = 0x0004
+            HWND_TOPMOST = -1
+
+            style = ctypes.windll.user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+            if enabled:
+                style &= ~WS_EX_TRANSPARENT
+            else:
+                style |= WS_EX_TRANSPARENT | WS_EX_LAYERED
+
+            ctypes.windll.user32.SetWindowLongW(hwnd, GWL_EXSTYLE, style)
+            ctypes.windll.user32.SetWindowPos(
+                hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER
+            )
         self._interactive = enabled
 
     def _stop_running_anim(self):
@@ -206,7 +207,11 @@ class FloatingWidget(QWidget):
 
         if self._last_pos:
             widget_rect = QRect(self._last_pos, self.size())
-            if screen_geo.contains(widget_rect):
+            in_any_screen = screen_geo.contains(widget_rect) or any(
+                s.availableGeometry().contains(widget_rect)
+                for s in QApplication.screens()
+            )
+            if in_any_screen:
                 self.move(self._last_pos)
             else:
                 self._move_to_default(screen_geo)
@@ -215,7 +220,7 @@ class FloatingWidget(QWidget):
 
         self.setWindowOpacity(0.0)
         self.show()
-        anim = QPropertyAnimation(self, b"windowOpacity")
+        anim = QPropertyAnimation(self, b"windowOpacity", self)
         anim.setDuration(200)
         anim.setStartValue(0.0)
         anim.setEndValue(target_opacity)
@@ -228,7 +233,7 @@ class FloatingWidget(QWidget):
             return
         self._stop_running_anim()
 
-        anim = QPropertyAnimation(self, b"windowOpacity")
+        anim = QPropertyAnimation(self, b"windowOpacity", self)
         anim.setDuration(200)
         anim.setStartValue(self.windowOpacity())
         anim.setEndValue(0.0)
@@ -288,9 +293,4 @@ class FloatingWidget(QWidget):
     def _on_toggle_clicked(self):
         """控制引擎启停（状态同步由 _on_engine_finished 统一处理）"""
         self._main_win._on_toggle_clicked()
-
-
-# ============================================================
-# 可折叠任务卡片组件
-# ============================================================
 

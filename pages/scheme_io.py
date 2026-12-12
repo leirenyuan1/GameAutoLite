@@ -2,7 +2,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import copy
-import os
+import re
 import time
 
 from PyQt6.QtCore import Qt
@@ -57,8 +57,9 @@ def export_scheme_dialog(main_win: MainWindow) -> None:
         return
 
     if len(main_win._task_cards) == 1:
-        name = main_win._task_cards[0].name_edit.text().strip() or "方案"
-        default_name = f"{name}.galt"
+        raw_name = main_win._task_cards[0].name_edit.text().strip()
+        safe_name = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", raw_name).strip(". ") or "方案"
+        default_name = f"{safe_name}.galt"
     else:
         default_name = f"方案_{int(time.time())}.galt"
     path, _ = QFileDialog.getSaveFileName(
