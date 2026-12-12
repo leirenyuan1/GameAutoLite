@@ -23,8 +23,13 @@ exe_dist/
 *.swp
 *.swo
 
-# Claude
+# AI 助手与本地项目规则
 .claude/
+.agent/
+.agents/
+CLAUDE.md
+AGENTS.md
+GEMINI.md
 
 # 系统文件
 Thumbs.db

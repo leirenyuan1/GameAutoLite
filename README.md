@@ -120,7 +120,6 @@ GameAutoLite/
 ├── requirements.txt
 ├── .gitignore
 ├── README.md
-├── CLAUDE.md
 ├── styles/
 │   ├── __init__.py
 │   ├── colors.py
