@@ -464,8 +464,8 @@ function loadConfig(rawOverride,apply=true) {
   const rawStop=config.stop && typeof config.stop==='object' ? config.stop : {};
   ['enabled','countEnabled','timeEnabled'].forEach(k => { if(typeof rawStop[k]==='boolean') stop[k]=rawStop[k]; });
   stop.count=Math.round(numeric(rawStop.count,5,1,999999));stop.minutes=numeric(rawStop.minutes,10,.01,9999);
+  // 允许保存尚未选定目标的次数条件，启动时再校验，避免恢复后悄悄关闭条件。
   stop.taskId=tasks.some(task=>task.id===rawStop.taskId) ? rawStop.taskId : '';
-  if(!stop.taskId) stop.countEnabled=false;
   const prepared={tasks,settings,stop};if(apply){Object.assign(appState,prepared);renderStorage();}return prepared;
 }
 function scheduleUI(key,delay,callback) {
@@ -546,6 +546,7 @@ function applyLocks() {
 function statusLines() {
   const e=appState.engine,p=PALETTE,d=e.detail;
   if(e.phase==='invalid-name') return [['alert-triangle',p.error,'名称有误'],['pencil',p.error,'请检查重复/空名称'],['timer',p.sub,'']];
+  if(e.phase==='invalid-stop') return [['alert-triangle',p.error,'次数停止条件无效'],['target',p.error,d.reason],['timer',p.sub,'请检查目标任务']];
   if(e.phase==='no-tasks') return [['alert-triangle',p.error,'无可用任务'],['mouse',p.sub,'需设置图片'],['timer',p.sub,'和点击区域']];
   if(e.phase==='disabled-tasks') return [['alert-triangle',p.error,'无启用任务'],['mouse',p.sub,'请至少勾选'],['timer',p.sub,'一个任务']];
   if(e.phase==='stopped-count') return [['octagon',p.warn,'已自动停止'],['info',p.warn,'任务：「'+d.name+'」'],['check',p.success,'累计已执行 '+d.count+' 次']];
@@ -560,7 +561,11 @@ function renderStatusRows(id,lines) {
   if(el.dataset.lastHtml!==html){el.dataset.lastHtml=html;el.innerHTML=html;}
 }
 function elapsedMs() { return appState.engine.running ? performance.now()-appState.engine.startedAt : appState.engine.elapsedMs; }
-function duration(ms,full=false) { const total=Math.max(0,Math.floor(ms/1000)),s=String(total%60).padStart(2,'0'),m=String(Math.floor(total/60)%60).padStart(2,'0'); return (full?String(Math.floor(total/3600)).padStart(2,'0')+':':'')+m+':'+s; }
+function duration(ms,full=false) {
+  const total=Math.max(0,Math.floor(ms/1000)),hours=Math.floor(total/3600);
+  const mmss=String(Math.floor(total/60)%60).padStart(2,'0')+':'+String(total%60).padStart(2,'0');
+  return full || hours>0 ? String(hours).padStart(2,'0')+':'+mmss : mmss;
+}
 function renderWindow() {
   const s=appState.settings,ui=appState.ui;
   $('app-window').classList.toggle('pinned',s.alwaysTop); $('pin-badge').hidden=!s.alwaysTop;
@@ -713,9 +718,14 @@ function testRecognition(id) {
   scheduleUI('test:'+id,2000,() => { delete appState.ui.feedback[id]; renderTaskFeedback(id); });
   renderTaskFeedback(id);
 }
+function setPreviewVisible(kind,visible) {
+  appState.ui[kind==='game'?'showGame':'showPhone']=visible;
+  $(kind+'-preview').hidden=!visible;
+  $('show-'+kind).classList.toggle('active',visible);$('show-'+kind).setAttribute('aria-pressed',String(visible));
+}
 function beginSelection(taskId,kind) {
   const task=taskById(taskId); if(!task || appState.engine.running || appState.ui.selection) return;
-  appState.ui.showGame=true; $('game-preview').hidden=false; $('show-game').classList.add('active'); $('show-game').setAttribute('aria-pressed','true');
+  setPreviewVisible('game',true);
   $('selection-message').textContent=kind==='capture'?'在画布内完整框住一个示例目标，截图作为识别图':'在下方画布拖动，设定「'+task.name+'」'+(kind==='roi'?'的识别范围':'的点击区域');
   $('selection-bar').hidden=false; $('game-preview').classList.add('selection-active');
   resizeCanvas();drawGame(performance.now(),true);
@@ -879,6 +889,19 @@ function startEngine() {
   commitActiveInput();
   if(appState.ui.selection){showToast('请先完成或取消画布选区。');return false;}
   e.stopReason=null;e.detail={};
+  const stop=appState.stop;
+  if(stop.enabled && stop.countEnabled){
+    const target=taskById(stop.taskId);
+    let reason='';
+    if(!target)reason='未选择目标任务';
+    else if(!normalizeTaskName(target.name))reason='目标任务名称为空';
+    else if(!target.enabled)reason='目标任务已禁用';
+    else if(!isConfigured(target))reason='目标任务配置不完整';
+    if(reason){
+      e.phase='invalid-stop';e.detail={reason};renderRuntime();
+      showToast('按任务执行次数停止：'+reason+'。请检查目标任务或关闭此条件。');return false;
+    }
+  }
   if(nameIssues().size){e.phase='invalid-name';renderNameIssues();renderRuntime();return false;}
   const configured=appState.tasks.filter(isConfigured);
   if(!configured.length){e.phase='no-tasks';renderRuntime();return false;}
@@ -1285,10 +1308,14 @@ function resetDemo() {
   appState.stats.mode='session';appState.stats.hover=null;appState.stats.query='';appState.stats.dialogSort='matches';
   Object.assign(appState.engine,{phase:'idle',detail:{},startedAt:0,elapsedMs:0,runClicks:0,runTriggers:0,taskCounts:{},cursorIndex:0,taskId:null,deadline:Infinity,stopReason:null,action:'idle'});
   appState.game.trace=[];appState.game.ripples=[];appState.game.highlights={};appState.game.manualHits=0;appState.game.lastAction=null;
+  appState.game.pointer={x:.5,y:.15,down:false};appState.game.motion=null;$('canvas-coordinate').textContent='画布坐标';
   appState.ui.minimized=false;appState.ui.feedback={};
   if($('stats-dialog').open)$('stats-dialog').close();if($('scatter-dialog').open)$('scatter-dialog').close();
-  if(appState.remote.enabled)setRemoteEnabled(false);
-  appState.remote.ip='192.168.1.100';appState.remote.port=8080;$('remote-ip').value='192.168.1.100';$('remote-port').value='8080';updateRemoteAddress();
+  Object.assign(appState.remote,{ip:'192.168.1.100',port:8080,token:''});setRemoteEnabled(false);
+  appState.phone.polls=0;setPhoneFrequency(2000);$('token-input').value='';$('demo-settings').open=false;
+  $('phone-toggle').className='success full';$('phone-toggle').textContent='开始';
+  $('stop-icon').replaceChildren();$('stop-text').textContent='';
+  setPreviewVisible('game',true);setPreviewVisible('phone',true);resizeCanvas();
   renderTasks();renderStop();renderSettings();renderRuntime();renderDashboard();persistConfig();persistStats();showToast('已恢复默认演示状态');
 }
 function renderDashboardKpi() {
@@ -1389,7 +1416,7 @@ function prepareBackup(backup) {
   requireValue(number(settings.scanInterval,0,10000,true) && number(settings.opacity,30,100,true),'扫描间隔或透明度');
   requireValue([.5,.75,1,1.25,1.5,2].includes(settings.moveSpeed) && [.5,.75,1,1.25,1.5,2].includes(settings.clickSpeed),'速度');
   for(const key of ['enabled','countEnabled','timeEnabled'])requireValue(typeof stop[key]==='boolean','停止条件 '+key);
-  requireValue(typeof stop.taskId==='string' && (!stop.taskId || ids.has(stop.taskId)) && (!stop.countEnabled || ids.has(stop.taskId)) && number(stop.count,1,999999,true) && number(stop.minutes,.01,9999),'停止条件目标或数量');
+  requireValue(typeof stop.taskId==='string' && (!stop.taskId || ids.has(stop.taskId)) && number(stop.count,1,999999,true) && number(stop.minutes,.01,9999),'停止条件目标或数量');
   requireValue(record(stats) && stats.version===1 && record(stats.trendBuckets),'统计');
   for(const scope of [stats.history,stats.session]){
     requireValue(record(scope) && (scope.id===null || typeof scope.id==='string') && record(scope.tasks) && typeof scope.settled==='boolean','统计范围');
@@ -1471,7 +1498,7 @@ function bindEvents() {
   $('export-backup').addEventListener('click',exportBackup);$('import-backup').addEventListener('click',()=>$('backup-file').click());$('backup-file').addEventListener('change',event=>importBackup(event.target.files[0]));
   ['game','phone'].forEach(kind => $('show-'+kind).addEventListener('click',() => {
     if(kind==='game' && appState.ui.selection){showToast('请先完成或取消画布选区。');return;}
-    const key=kind==='game'?'showGame':'showPhone';appState.ui[key]=!appState.ui[key];$(kind+'-preview').hidden=!appState.ui[key];$('show-'+kind).classList.toggle('active',appState.ui[key]);$('show-'+kind).setAttribute('aria-pressed',String(appState.ui[key]));if(kind==='game')resizeCanvas();
+    setPreviewVisible(kind,!appState.ui[kind==='game'?'showGame':'showPhone']);if(kind==='game')resizeCanvas();
   }));
   document.addEventListener('keydown',event => {
     const modalOpen=$('stats-dialog').open || $('scatter-dialog').open || $('image-dialog').open;

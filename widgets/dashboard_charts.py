@@ -99,6 +99,15 @@ class TrendChartWidget(QWidget):
         self.setMinimumHeight(160)
         self._trend_buckets: dict[int, int] = {}
         self._is_history_mode: bool = False
+        self._frozen_minute: int | None = None
+
+    def set_window_frozen(self, frozen: bool) -> None:
+        self._frozen_minute = int(time.time() // 60) if frozen else None
+        self.update()
+
+    @property
+    def window_end_minute(self) -> int:
+        return self._frozen_minute if self._frozen_minute is not None else int(time.time() // 60)
 
     def update_data(self, buckets: dict[int, int], is_history: bool = False) -> None:
         self._trend_buckets = buckets
@@ -116,7 +125,7 @@ class TrendChartWidget(QWidget):
             painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "历史模式不提供实时趋势")
             return
 
-        cur_min = int(time.time() // 60)
+        cur_min = self.window_end_minute
         minutes = [cur_min - 14 + i for i in range(15)]
         counts = [self._trend_buckets.get(m, 0) for m in minutes]
         labels = [time.strftime("%H:%M", time.localtime(m * 60)) for m in [minutes[0], minutes[5], minutes[10], minutes[14]]]

@@ -588,6 +588,7 @@ class DashboardPage(QScrollArea):
             self._session_logs.clear()       # 显式重置本次日志
             self._scatter_points.clear()
             self._trend_buckets.clear()
+            self.trend_chart.set_window_frozen(False)
             self._refresh_logs_display()     # 刷新显示为占位条目
             self._timer.start()              # 时长计时器启动
             self.btn_clear.setEnabled(False) # 运行中禁用清空
@@ -618,6 +619,7 @@ class DashboardPage(QScrollArea):
         if not self._running:
             return
         self._running = False
+        self.trend_chart.set_window_frozen(True)
         if self._session_start_time > 0:
             self._session["run_seconds"] = max(
                 self._session["run_seconds"],
@@ -706,7 +708,7 @@ class DashboardPage(QScrollArea):
                 self._add_task_stats(self._history["task_stats"], tname, delta)
 
             if not partial:
-                epoch_min = int(time.time() // 60)
+                epoch_min = self.trend_chart.window_end_minute
                 self._trend_buckets[epoch_min] = self._trend_buckets.get(epoch_min, 0) + 1
                 cutoff_min = epoch_min - 20
                 for old_min in [m for m in self._trend_buckets if m < cutoff_min]:
@@ -1305,6 +1307,7 @@ class DashboardPage(QScrollArea):
         self._session_logs.clear()
         self._scatter_points.clear()
         self._trend_buckets.clear()
+        self.trend_chart.set_window_frozen(False)
         self._last_rank_sig = None
         self._last_hist_clicks_sig = None
         self._update_ui_display()

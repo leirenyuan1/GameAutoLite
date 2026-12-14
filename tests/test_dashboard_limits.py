@@ -410,6 +410,39 @@ class DashboardLimitsTests(unittest.TestCase):
         self.d.load_stats_history({'total_matches': 0})
         self.assertEqual(self.d._history['task_stats'], {})
 
+    def test_trend_window_freezes_on_stop_and_unfreezes_on_clear_or_restart(self):
+        now = [1000 * 60.0]
+        with patch('widgets.dashboard_charts.time.time', side_effect=lambda: now[0]):
+            self.d.on_engine_started()
+            self.d.on_task_triggered({'name': 'A', 'score': 90.0, 'clicks': [(10, 10, 0.5, 0.5)], 'delay_ms': 10})
+            self.assertEqual(self.d.trend_chart.window_end_minute, 1000)
+            self.assertEqual(self.d._trend_buckets.get(1000), 1)
+
+            now[0] = 1005 * 60.0
+            self.d.on_engine_stopped(save=False)
+            self.assertEqual(self.d.trend_chart.window_end_minute, 1005)
+
+            # 停机 30 分钟后仍定格在停机时刻，在途触发也落到定格窗口内。
+            now[0] = 1035 * 60.0
+            self.assertEqual(self.d.trend_chart.window_end_minute, 1005)
+            self.d.on_task_triggered({'name': 'A', 'score': 92.0, 'clicks': [(20, 20, 0.5, 0.5)], 'delay_ms': 10})
+            self.assertEqual(self.d._trend_buckets.get(1005), 1)
+
+            # 清空统计后解冻时间窗口，恢复跟随当前时间。
+            self.assertTrue(self.d._reset_all_stats())
+            self.assertEqual(self.d.trend_chart.window_end_minute, 1035)
+            self.assertEqual(self.d._trend_buckets, {})
+
+            # 再次运行→停机→重启也会正确解冻并跟进最新时间。
+            self.d.on_engine_started()
+            self.d.on_engine_stopped(save=False)
+            self.assertEqual(self.d.trend_chart.window_end_minute, 1035)
+            now[0] = 1050 * 60.0
+            self.assertEqual(self.d.trend_chart.window_end_minute, 1035)
+            self.d.on_engine_started()
+            self.assertEqual(self.d.trend_chart.window_end_minute, 1050)
+            self.d.on_engine_stopped(save=False)
+
 
 if __name__ == '__main__':
     unittest.main()
