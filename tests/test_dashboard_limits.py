@@ -319,6 +319,31 @@ class DashboardLimitsTests(unittest.TestCase):
         self.assertIn('共 4 项 · 当前显示 1 项', dialog.lbl_summary.text())
         dialog.close()
 
+    def test_dialog_reuses_cells_and_updates_text_and_tooltips(self):
+        from widgets.dashboard_charts import FullTaskStatsDialog
+
+        self.fill(3)
+        dialog = FullTaskStatsDialog(self.d)
+        table = dialog.table
+        first_row = [table.item(0, col) for col in range(table.columnCount())]
+        with patch('widgets.dashboard_charts.QTableWidgetItem') as create:
+            dialog.refresh_data()
+            self.d._history['task_stats']['T000']['clicks'] = 1000
+            dialog.refresh_data(focus='clicks')
+            create.assert_not_called()
+        for col, item in enumerate(first_row):
+            self.assertIs(table.item(0, col), item)
+            self.assertEqual(item.toolTip(), item.text())
+        self.assertEqual(first_row[1].text(), 'T000')
+        self.assertEqual(first_row[5].text(), '1,000')
+        dialog.edit_search.setText('T001')
+        self.assertEqual(table.rowCount(), 1)
+        self.assertEqual(first_row[1].toolTip(), 'T001')
+        dialog.edit_search.clear()
+        self.assertEqual(table.rowCount(), 3)
+        self.assertEqual(table.item(2, 1).toolTip(), 'T001')
+        dialog.close()
+
     def test_dialog_click_only_and_zero_denominators(self):
         from widgets.dashboard_charts import FullTaskStatsDialog
         stats = {'ClickOnly': dict(matches=0, clicks=3), 'Empty': dict(matches=0, clicks=0), 'Bad': None}

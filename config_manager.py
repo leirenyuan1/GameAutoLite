@@ -148,6 +148,55 @@ def archive_local_image(
         return src_path
 
 
+def _local_archive_path(path: str) -> str:
+    """升级后优先使用一同迁移的归档图。外部路径、冲突或无法确认的旧图保持原样。"""
+    folder, filename = os.path.split(path)
+    if os.path.basename(folder).lower() != "screenshots":
+        return path
+    candidate = os.path.join(SCREENSHOTS_DIR, filename)
+    if os.path.normcase(path) == os.path.normcase(candidate) or not os.path.isfile(candidate):
+        return path
+    try:
+        if os.path.isfile(path):
+            # 保留仍然有效且内容不同的原图，不能只靠文件名重新绑定。
+            with open(candidate, "rb") as local, open(path, "rb") as original:
+                return candidate if local.read() == original.read() else path
+        if re.fullmatch(r"(?:stop_)?capture_\d{13}\.png", filename):
+            return candidate
+        suffix = re.search(r"_([0-9a-f]{8})\.[a-z0-9]{1,10}$", filename, re.I)
+        if suffix:
+            with open(candidate, "rb") as local:
+                if hashlib.sha256(local.read()).hexdigest()[:8] == suffix[1].lower():
+                    return candidate
+    except OSError as exc:
+        logger.warning("核对迁移图片失败，保留原路径 (%s): %s", path, exc)
+    return path
+
+
+def _resolve_config_images(data: dict) -> None:
+    tasks = data.get("tasks")
+    entries = list(tasks) if isinstance(tasks, list) else []
+    settings = data.get("settings")
+    sc = settings.get("stop_conditions") if isinstance(settings, dict) else None
+    if isinstance(sc, dict):
+        entries.append(sc.get("image_match_stop"))
+    resolved = {}
+    for entry in entries:
+        path = entry.get("image_path") if isinstance(entry, dict) else None
+        if isinstance(path, str) and path:
+            if path not in resolved:
+                resolved[path] = _local_archive_path(path)
+            entry["image_path"] = resolved[path]
+
+
+def valid_stop_conditions(sc: object) -> bool:
+    """旧配置可以缺少停止条件，但不能把结构损坏的条件当作空设置写回。"""
+    return sc is None or (isinstance(sc, dict) and all(
+        key not in sc or isinstance(sc[key], dict)
+        for key in ("task_exec_count", "run_time_limit", "image_match_stop", "no_match_timeout")
+    ))
+
+
 def save_config(settings: dict, tasks: list[dict]) -> bool:
     """将全局设置和任务列表写入 config.json（原子写入，防崩溃写坏文件），返回是否成功."""
     data = {"settings": settings, "tasks": tasks}
@@ -182,14 +231,16 @@ def load_config_status() -> tuple[dict | None, str | None, bool]:
     当文件存在但因 IO 占用/权限异常无法读取，或损坏后备份也失败时，protect_existing=True，
     通知调用方禁止在本次会话中自动覆盖磁盘上的原配置文件。
     """
-    if not os.path.exists(CONFIG_FILE):
-        return None, None, False
     try:
         with open(CONFIG_FILE, "r", encoding="utf-8") as f:
             data = json.load(f)
         if not isinstance(data, dict):
             raise ValueError("配置文件根节点不是字典对象")
+        _resolve_config_images(data)
         return data, None, False
+    except FileNotFoundError:
+        # exists() 也会把权限错误报告为 False，只有实际打开时确认缺失才允许新建。
+        return None, None, False
     except OSError as e:
         logger.error(f"读取配置文件 IO 异常: {e}")
         return (
@@ -297,6 +348,8 @@ def parse_scheme_file(path: str) -> tuple[list[dict], dict | None, str, str]:
         stop_image_filename = data.get("stop_image_filename", "")
         stop_image_data = data.get("stop_image_data", "")
         stop_conditions = data.get("stop_conditions")
+        if not valid_stop_conditions(stop_conditions):
+            raise ValueError("方案文件中的停止条件格式无效，请检查原方案或重新导出。")
     elif isinstance(data, list) and all(isinstance(i, dict) for i in data):
         tasks_data = data
         stop_image_filename = ""

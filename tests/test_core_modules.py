@@ -83,6 +83,35 @@ class CoreModulesTests(unittest.TestCase):
         # 简单 find_template 接口
         self.assertEqual(image_engine.find_template(bg, loaded, 0.9), (60, 40, 20, 16))
 
+    def test_roi_converts_coordinates_before_calculating_bounds(self):
+        import image_engine
+
+        scene = np.zeros((18, 20, 3), dtype=np.uint8)
+        template = np.full((2, 3, 3), 255, dtype=np.uint8)
+        scene[11:13, 12:15] = template
+        # 字符串坐标不能拼接成远大于原选区的右下角。
+        for roi in (("2", "3", "3", "2"), ("2", 3, 3, 2), ("2", "3", "0", "2")):
+            with self.subTest(roi=roi):
+                self.assertIsNone(image_engine.find_template_with_score(scene, template, 0.95, roi))
+        match = image_engine.find_template_with_score(scene, template, 0.95, ("10", 10, 6, "6"))
+        self.assertIsNotNone(match)
+        self.assertEqual(match[:4], (12, 11, 3, 2))
+
+    def test_screenshot_prefers_primary_monitor_over_first_display(self):
+        import image_engine
+
+        desktop = {"left": -8, "top": 0, "width": 20, "height": 10}
+        secondary = {"left": -8, "top": 0, "width": 8, "height": 10}
+        primary = {"left": 0, "top": 0, "width": 12, "height": 10}
+        shot = SimpleNamespace(raw=bytes(10 * 12 * 4), width=12, height=10)
+        sct = SimpleNamespace(monitors=[desktop, secondary, primary], grab=Mock(return_value=shot), close=Mock())
+        image_engine.close_thread_sct()
+        self.addCleanup(image_engine.close_thread_sct)
+        with patch("image_engine.mss.mss", return_value=sct), patch("PIL.ImageGrab.grab") as fallback:
+            image_engine.take_screenshot()
+        sct.grab.assert_called_once_with(primary)
+        fallback.assert_not_called()
+
     def test_image_engine_take_screenshot_bgra_and_pil_fallback(self):
         import image_engine
         from PIL import Image, ImageGrab
@@ -115,6 +144,22 @@ class CoreModulesTests(unittest.TestCase):
         self.assertTrue(mock_grab.called)
         self.assertEqual(fallback.shape, (6, 8, 3))
         self.assertEqual(tuple(int(v) for v in fallback[0, 0]), (60, 50, 40))
+
+    def test_overlay_bgr_color_and_row_stride(self):
+        import overlay_selector
+
+        # 同时覆盖奇数行宽和具有额外行间距的截图片段。
+        for row_width in (9, 12):
+            with self.subTest(row_width=row_width):
+                frame = np.zeros((11, row_width, 3), dtype=np.uint8)[:, :9]
+                frame[-1, -1] = (11, 22, 33)
+                with patch("image_engine.take_screenshot", return_value=frame):
+                    ov = overlay_selector._OverlayWidget()
+                self.addCleanup(ov.close)
+                self.assertIsNotNone(ov._bg_pixmap)
+                self.assertEqual(ov._bg_pixmap.toImage().pixelColor(8, 10).getRgb(), (33, 22, 11, 255))
+                if row_width == 9:
+                    self.assertIs(ov._frozen_bgr, frame)
 
     def test_overlay_selector_left_right_click_esc_multi_and_dpr_crop(self):
         import overlay_selector
@@ -359,7 +404,7 @@ class CoreModulesTests(unittest.TestCase):
         _save_bgr_png(task_img, np.full((12, 12, 3), 180, dtype=np.uint8))
         _save_bgr_png(stop_img, np.full((10, 10, 3), 90, dtype=np.uint8))
 
-        with patch.object(main_window, "load_config", Mock(return_value=None)), \
+        with patch.object(main_window, "load_config_status", return_value=(None, None, False)), \
              patch.object(main_window, "save_config", Mock(return_value=True)):
             win = main_window.MainWindow()
             self.addCleanup(win.close)
@@ -418,7 +463,7 @@ class CoreModulesTests(unittest.TestCase):
         self.assertEqual([fn for fn in os.listdir(self.tmp) if ".corrupt." in fn], [])
 
         # 2. SideBar 恢复浅蓝底色 + 热键禁用联动与小写归一化 + 启动前拦截坏图任务
-        with patch.object(main_window, "load_config", Mock(return_value=None)), \
+        with patch.object(main_window, "load_config_status", return_value=(None, None, False)), \
              patch.object(main_window, "save_config", Mock(return_value=True)):
             win = main_window.MainWindow()
             self.addCleanup(win.close)

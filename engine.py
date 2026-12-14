@@ -49,7 +49,8 @@ class EngineThread(QThread):
 
     def __init__(self, task_configs: list[dict], scan_interval: int = 200,
                  move_speed: float = 1.0, click_speed: float = 1.0,
-                 stop_conditions: dict | None = None, run_id: int = 0, parent=None):
+                 stop_conditions: dict | None = None, run_id: int = 0, parent=None, *,
+                 preloaded_templates: dict[str, object] | None = None):
         super().__init__(parent)
         self._task_configs = task_configs
         self._scan_interval = scan_interval
@@ -58,10 +59,13 @@ class EngineThread(QThread):
         self._stop_conditions = stop_conditions or {}
         self._run_id = int(run_id)
         self._stop_event = threading.Event()
-        self._template_cache: dict[str, object] = {}
+        # 复用启动时已验证的图像。复制映射，结束时清理本轮缓存不会影响调用方。
+        self._template_cache = dict(preloaded_templates or {})
         self._last_status_text: str = ""
         self._last_state_key: tuple | None = None
+        self.task_result_lock = threading.RLock()
         self.final_stats_delta: dict = {}
+        self.final_task_trigger: dict | None = None
         self.final_partial_clicks: dict | None = None
         self.failure_reason: str = ""
 
@@ -350,23 +354,6 @@ class EngineThread(QThread):
                             break
 
                         complete = len(click_results) == click_count
-                        if self._stop_event.is_set() or (not complete and click_stop.is_set()):
-                            # 停机时信号可能已断开，只留给主线程收尾，避免重复入账。
-                            if click_results:
-                                self.final_partial_clicks = {
-                                    "run_id": self._run_id,
-                                    "name": cfg["name"],
-                                    "clicks": list(click_results),
-                                    "score": round(score * 100, 1),
-                                }
-                            if not self._stop_event.is_set():
-                                self._check_time_deadlines(
-                                    sc_enabled, cond2, cond4, start_mono, last_match_mono, include_idle=False
-                                )
-                            break
-
-                        if not click_results:
-                            break
                         payload = {
                             "run_id": self._run_id,
                             "name": cfg["name"],
@@ -375,12 +362,27 @@ class EngineThread(QThread):
                             "delay_ms": delay_ms,
                             "cooldown_ms": cooldown_ms,
                         }
-                        if not complete:
-                            # 设备中途失败，引擎仍运行。仅上报已完成的点击，不增加任务次数。
-                            payload["partial"] = True
+                        # 与主线程断开信号、置停互斥，单次结果只走信号或收尾属性之一。
+                        with self.task_result_lock:
+                            stopped = self._stop_event.is_set()
+                            if stopped or (not complete and click_stop.is_set()):
+                                if complete:
+                                    self.final_task_trigger = payload
+                                elif click_results:
+                                    self.final_partial_clicks = payload
+                                if not stopped:
+                                    self._check_time_deadlines(
+                                        sc_enabled, cond2, cond4, start_mono, last_match_mono, include_idle=False
+                                    )
+                                break
+                            if not click_results:
+                                break
+                            if not complete:
+                                # 设备中途失败，引擎仍运行。只上报已完成的点击。
+                                payload["partial"] = True
                             self.task_triggered.emit(payload)
+                        if not complete:
                             break
-                        self.task_triggered.emit(payload)
 
                         matched = True
                         # 从点击完成时开始计时，冷却结束后再检查无匹配超时。

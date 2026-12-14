@@ -3,6 +3,7 @@
 """
 
 from collections import Counter
+from contextlib import nullcontext
 import logging
 import math
 import os
@@ -28,14 +29,8 @@ from styles.colors import (
 from styles.qss import get_global_qss
 from styles.icons import set_label_icon, ICON_STATUS
 from engine import EngineThread
-import config_manager
 import image_engine
-from config_manager import (
-    save_config, load_config, load_config_result, load_config_status,
-)
-
-_ORIG_LOAD_CONFIG = load_config
-_ORIG_LOAD_CONFIG_RESULT = load_config_result
+from config_manager import save_config, load_config_status, valid_stop_conditions
 from hotkey_manager import HotkeyManager
 from widgets.sidebar import SideBar, STATUS_ICON_SPECS
 from widgets.floating_widget import FloatingWidget
@@ -420,21 +415,27 @@ class MainWindow(QMainWindow):
                     pass
 
     def _finalize_stopped_engine(self, engine: EngineThread | None) -> bool:
-        """原子收割已停止引擎线程的扫描余量与中断部分点击 (BUG-01, Q12). 返回是否有补记."""
+        """一次性收割已停止线程的扫描余量和最后一组点击，返回是否有补记。"""
         if engine is None or not hasattr(self, "_dashboard_page"):
             return False
-        harvested = False
+        # 线程已退出，先取走并清空余量，避免看板回调重入时重复记账。
         delta = getattr(engine, "final_stats_delta", None)
+        trigger = getattr(engine, "final_task_trigger", None)
+        partial = getattr(engine, "final_partial_clicks", None)
+        if delta:
+            engine.final_stats_delta = {}
+        if trigger:
+            engine.final_task_trigger = None
+        if partial:
+            engine.final_partial_clicks = None
+
         if delta:
             self._dashboard_page.on_stats_updated(delta)
-            engine.final_stats_delta = {}
-            harvested = True
-        partial = getattr(engine, "final_partial_clicks", None)
-        if partial:
+        if trigger:
+            self._dashboard_page.on_task_triggered(trigger)
+        elif partial:
             self._dashboard_page.on_partial_clicks_recorded(partial)
-            engine.final_partial_clicks = None
-            harvested = True
-        return harvested
+        return bool(delta or trigger or partial)
 
     @pyqtSlot(dict)
     def _on_stop_condition_triggered(self, payload: dict) -> None:
@@ -928,28 +929,37 @@ class MainWindow(QMainWindow):
             self._update_remote_status_cache()
             return
 
-        # 启动前校验所有启用任务的模板图片可被 OpenCV 正常解码（按路径去重，避免重复读盘解码）
-        template_ok_cache: dict[str, bool] = {}
+        # 预检与引擎共享同一批图像，避免重复解码，确保运行时使用的是已校验的模板。
+        templates = {}
 
-        def _is_valid_template(path: str) -> bool:
+        def _preload_template(path: str):
             key = os.path.abspath(path)
-            if key not in template_ok_cache:
-                template_ok_cache[key] = (image_engine.load_template(path) is not None)
-            return template_ok_cache[key]
+            if key not in templates:
+                templates[key] = image_engine.load_template(path)
+            # 兼容旧配置中的相对路径，引擎扫描时可按原路径直接取图。
+            templates[path] = templates[key]
+            return templates[key]
 
-        broken_tasks = [
-            cfg["name"]
-            for cfg in configs
-            if not _is_valid_template(cfg["image_path"])
-        ]
-        if broken_tasks:
-            first_name = broken_tasks[0]
-            tip = f"以下任务的模板图片无法解码：{'、'.join(broken_tasks)}"
-            self.sidebar.status_line1.setText("图片无效")
+        broken_tasks, small_regions = [], []
+        for cfg in configs:
+            template = _preload_template(cfg["image_path"])
+            roi = cfg.get("search_region")
+            if template is None:
+                broken_tasks.append(cfg["name"])
+            elif roi and (template.shape[1] > roi[2] or template.shape[0] > roi[3]):
+                small_regions.append(cfg["name"])
+        if broken_tasks or small_regions:
+            if broken_tasks:
+                title, detail, hint = "图片无效", f"无法解码: {broken_tasks[0]}", "请重新上传或截图"
+                tip = f"以下任务的模板图片无法解码：{'、'.join(broken_tasks)}"
+            else:
+                title, detail, hint = "识别范围过小", small_regions[0], "请重选或重置"
+                tip = f"以下任务的识别范围小于模板图片：{'、'.join(small_regions)}"
+            self.sidebar.status_line1.setText(title)
             self._set_sidebar_icon(1, "alert-triangle", CLR_STATUS_ERR)
-            self.sidebar.status_line2.setText(f"无法解码: {first_name}")
+            self.sidebar.status_line2.setText(detail)
             self._set_sidebar_icon(2, "image", CLR_STATUS_ERR)
-            self.sidebar.status_line3.setText("请重新上传或截图")
+            self.sidebar.status_line3.setText(hint)
             self._set_sidebar_icon(3, "timer", CLR_TEXT_SUB)
             for w in (self.sidebar.status_line2, self.sidebar.status_icon2):
                 w.setToolTip(tip)
@@ -984,16 +994,18 @@ class MainWindow(QMainWindow):
                 if not img_path or not os.path.isfile(img_path):
                     warnings.append("条件三的图片文件未设置、不存在或已被移动，该条件将不会生效")
                     cond3["enabled"] = False
-                elif not _is_valid_template(img_path):
+                elif _preload_template(img_path) is None:
                     warnings.append("条件三的图片文件无法解码，该条件将不会生效")
                     cond3["enabled"] = False
+            any_active_cond = any(
+                isinstance(effective_sc.get(k), dict) and effective_sc[k].get("enabled", False)
+                for k in ("task_exec_count", "run_time_limit", "image_match_stop", "no_match_timeout")
+            )
+            if not any_active_cond and not warnings:
+                warnings.append("未选择有效的停止条件，请检查目标任务和停止图片")
             if warnings:
                 self.sidebar.nav_stop.setToolTip(f"停止条件警告: {'; '.join(warnings)}")
                 logger.warning(f"停止条件警告: {'; '.join(warnings)}")
-                any_active_cond = any(
-                    isinstance(effective_sc.get(k), dict) and effective_sc[k].get("enabled", False)
-                    for k in ("task_exec_count", "run_time_limit", "image_match_stop", "no_match_timeout")
-                )
                 if not any_active_cond and QApplication.platformName() != "offscreen" and self.isVisible():
                     msg = self._styled_msgbox()
                     msg.setWindowTitle("停止条件均未生效")
@@ -1028,6 +1040,7 @@ class MainWindow(QMainWindow):
             click_speed=self._global_settings.get("click_speed", 1.0),
             stop_conditions=effective_sc,
             run_id=run_id,
+            preloaded_templates=templates,
         )
         self._engine.state_changed.connect(self._on_engine_state_changed)
         self._engine.finished.connect(lambda rid=run_id: self._on_engine_finished(rid))
@@ -1084,8 +1097,10 @@ class MainWindow(QMainWindow):
         engine = self._engine
         if not engine or self._engine_dying:
             return
-        self._disconnect_engine_signals(engine)
-        engine.stop()
+        # 不在锁内等待线程退出，最后一组点击仍需取得同一把锁才能交给主线程。
+        with getattr(engine, "task_result_lock", nullcontext()):
+            self._disconnect_engine_signals(engine)
+            engine.stop()
         if engine.wait(3000):
             self._finalize_stopped_engine(engine)
             self._engine = None
@@ -1414,6 +1429,7 @@ class MainWindow(QMainWindow):
         if self._moveAnimating or any(getattr(c, "_is_deleting", False) for c in self._card_container.findChildren(CollapsibleTaskCard)):
             return
         self._moveAnimating = True
+        self.btn_import.setEnabled(False)
         # 1. 禁用所有移动按钮 + 删除按钮 + 复制按钮 + 启用复选框
         for c in self._task_cards:
             c.btn_up.setEnabled(False)
@@ -1432,17 +1448,16 @@ class MainWindow(QMainWindow):
         # 4. 重排布局
         self._reorder_all_cards()
         self._refresh_move_buttons()
+        self._refresh_stop_task_combo()
         # 5. 强制布局计算，拿到新位置
-        # 注意: processEvents() 会处理排队中的其他事件（删除、折叠等），
-        # 200ms 动画期间这些操作可能被触发。_moveAnimating 锁只防止重入移动，
-        # 不防止其他操作。实际使用中 200ms 窗口极小，风险可接受。
         self._card_container.updateGeometry()
-        QApplication.processEvents()
+        self._card_layout.activate()
 
         def _finish_move():
             self._moveAnimating = False
             self._refresh_move_buttons()
             running = self.sidebar.is_running() or self._engine_dying
+            self.btn_import.setEnabled(not running)
             for c in self._task_cards:
                 c.btn_delete.setEnabled(not running)
                 if hasattr(c, "btn_copy"):
@@ -1499,7 +1514,7 @@ class MainWindow(QMainWindow):
     def _set_engine_controls_locked(self, locked: bool) -> None:
         """统一锁定/解锁引擎运行期控件 (BUG-09)."""
         self.btn_add.setEnabled(not locked)
-        self.btn_import.setEnabled(not locked)
+        self.btn_import.setEnabled(not locked and not self._moveAnimating)
         self.btn_export.setEnabled(not locked)
         self._stop_conditions_page.set_controls_enabled(not locked)
         if hasattr(self, "_settings_page"):
@@ -1543,7 +1558,9 @@ class MainWindow(QMainWindow):
         self._run_scheme_dialog(scheme_io.export_scheme_dialog)
 
     def _on_import(self) -> None:
-        self._run_scheme_dialog(scheme_io.import_scheme_dialog)
+        # 替换任务会销毁正在移动的卡片，导致动画结束信号丢失、移动按钮一直被锁定。
+        if not self._moveAnimating:
+            self._run_scheme_dialog(scheme_io.import_scheme_dialog)
 
     def _run_scheme_dialog(self, dialog) -> None:
         if self._editing_scheme or self.sidebar.is_running() or self._engine_dying:
@@ -1585,16 +1602,7 @@ class MainWindow(QMainWindow):
         return ok
 
     def _load_config(self) -> None:
-        self._config_save_blocked = False
-        if load_config is _ORIG_LOAD_CONFIG and config_manager.load_config is _ORIG_LOAD_CONFIG:
-            if (load_config_result is _ORIG_LOAD_CONFIG_RESULT
-                    and config_manager.load_config_result is _ORIG_LOAD_CONFIG_RESULT):
-                data, warning_msg, protect_existing = load_config_status()
-            else:
-                data, warning_msg = load_config_result()
-                protect_existing = False
-        else:
-            data, warning_msg, protect_existing = load_config(), None, False
+        data, warning_msg, protect_existing = load_config_status()
         self._config_save_blocked = bool(protect_existing)
         if warning_msg:
             self._startup_config_warning = warning_msg
@@ -1628,8 +1636,10 @@ class MainWindow(QMainWindow):
             self._sync_and_show_floating()
 
         tasks_raw = data.get("tasks", [])
+        sc = self._global_settings.get("stop_conditions")
         if (not isinstance(tasks_raw, list)
                 or any(not isinstance(item, dict) for item in tasks_raw)
+                or not valid_stop_conditions(sc)
                 or ("settings" in data and not isinstance(saved, dict))):
             self._config_save_blocked = True
             self._startup_config_warning = (
@@ -1643,7 +1653,6 @@ class MainWindow(QMainWindow):
             self._add_task(item, refresh_combo=False)
         self._refresh_move_buttons()
         self._refresh_stop_task_combo()
-        sc = self._global_settings.get("stop_conditions")
         if isinstance(sc, dict):
             tc = sc.get("task_exec_count")
             if isinstance(tc, dict) and isinstance(tc.get("task_name"), str):

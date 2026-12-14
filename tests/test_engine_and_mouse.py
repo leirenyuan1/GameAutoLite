@@ -135,6 +135,49 @@ class EngineAndMouseTests(unittest.TestCase):
         self.assertEqual(self.triggers, [])
         self.assertEqual(eng.failure_reason, "")
 
+    def test_manual_stop_on_last_click_defers_one_complete_trigger(self):
+        eng = self._mock_engine(count=2)
+        clicks = [(5, 5, 0.1, 0.1), (6, 5, 0.2, 0.1)]
+
+        def finish_clicks(*_args, **_kwargs):
+            eng.stop()
+            return clicks
+
+        with patch("mouse_controller.click_in_region_multi", side_effect=finish_clicks):
+            eng.run()
+
+        self.assertEqual(eng.failure_reason, "")
+        self.assertEqual(self.triggers, [])
+        self.assertEqual(self.stops, [])
+        self.assertIsNone(eng.final_partial_clicks)
+        self.assertEqual(eng.final_task_trigger, {
+            "run_id": 31, "name": "任务A", "score": 96.0, "clicks": clicks,
+            "delay_ms": 0, "cooldown_ms": 0,
+        })
+
+    def test_deadline_on_last_click_emits_one_complete_trigger(self):
+        eng = self._mock_engine(count=2, conditions={
+            "enabled": True, "run_time_limit": {"enabled": True, "minutes": 1},
+        })
+        clicks = [(5, 5, 0.1, 0.1), (6, 5, 0.2, 0.1)]
+
+        def finish_clicks(*_args, **_kwargs):
+            clock.return_value = 60.0
+            return clicks
+
+        with patch("engine.time.monotonic", return_value=0.0) as clock, \
+             patch("mouse_controller.click_in_region_multi", side_effect=finish_clicks):
+            eng.run()
+
+        self.assertEqual(eng.failure_reason, "")
+        self.assertEqual([s["kind"] for s in self.stops], ["run_time_limit"])
+        self.assertEqual(self.triggers, [{
+            "run_id": 31, "name": "任务A", "score": 96.0, "clicks": clicks,
+            "delay_ms": 0, "cooldown_ms": 0,
+        }])
+        self.assertIsNone(eng.final_partial_clicks)
+        self.assertIsNone(eng.final_task_trigger)
+
     def test_stop_between_move_and_press_blocks_all_three_press_sites(self):
         import mouse_controller as mouse
 
@@ -218,6 +261,18 @@ class EngineAndMouseTests(unittest.TestCase):
         self.assertEqual(states[-1]["phase"], "stopped")
         self.assertEqual(eng._template_cache, {})
         self.assertEqual(eng.final_stats_delta.get("scan_delta", 0), 1)
+
+    def test_multi_region_skips_nonfinite_coordinates(self):
+        import mouse_controller as mouse
+
+        invalid = [(float("inf"), 2, 3, 4), (1, 2, 3, float("-inf")), (1, float("nan"), 3, 4)]
+        valid = (7, 9, 11, 12)
+        with patch.object(mouse, "click_in_region", return_value=[]) as click:
+            self.assertEqual(mouse.click_in_regions(invalid), [])
+            click.assert_not_called()
+            mouse.click_in_regions(invalid + [valid])
+            click.assert_called_once()
+            self.assertEqual(click.call_args.args, valid)
 
     def test_mouse_controller_bounds_and_interruption(self):
         import mouse_controller

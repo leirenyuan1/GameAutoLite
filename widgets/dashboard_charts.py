@@ -522,11 +522,16 @@ class FullTaskStatsDialog(QDialog):
                 values = [str(rank), name, f"{matches:,}", f"{match_pct:.1f}%", f"{avg:.1f}%",
                           f"{clicks:,}", f"{click_pct:.1f}%", f"{ratio:.2f}"]
                 for c, value in enumerate(values):
-                    item = QTableWidgetItem(value)
-                    item.setToolTip(value)
-                    if c != 1:
-                        item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-                    self.table.setItem(r, c, item)
+                    item = self.table.item(r, c)
+                    if item is None:
+                        item = QTableWidgetItem(value)
+                        item.setToolTip(value)
+                        if c != 1:
+                            item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                        self.table.setItem(r, c, item)
+                    elif item.text() != value:
+                        item.setText(value)
+                        item.setToolTip(value)
             label = "本次运行" if mode == "session" else "历史累计"
             self.lbl_summary.setText(f"{label} · 共 {len(rows)} 项 · 当前显示 {len(visible)} 项")
             self.table.verticalScrollBar().setValue(scroll)

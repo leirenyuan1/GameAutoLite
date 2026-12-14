@@ -59,13 +59,18 @@ def screenshot_to_bgr(sct_img) -> np.ndarray:
 
 def take_screenshot() -> np.ndarray:
     """
-    使用 mss 截取全屏, 返回 BGR 格式的 numpy 数组.
+    使用 mss 截取主屏, 返回 BGR 格式的 numpy 数组.
     基于 TLS 缓存复用 mss 实例; 若捕获异常, 自动关闭句柄并重建重试一次;
     若重试仍然失败, 则安全回退至 PIL.ImageGrab.grab() 兜底 (FEAT-05).
     """
     def _grab() -> np.ndarray:
         sct = _get_thread_sct()
-        monitor = sct.monitors[1]
+        # mss 第 0 项是整个虚拟桌面。与框选器和 Win32 坐标原点一致，优先取主屏。
+        monitors = sct.monitors
+        monitor = next(
+            (m for m in monitors[1:] if m.get("left") == 0 and m.get("top") == 0),
+            monitors[1],
+        )
         return screenshot_to_bgr(sct.grab(monitor))
 
     try:
@@ -143,10 +148,12 @@ def find_best_match(
             rx, ry, rw, rh = search_region
             if any(isinstance(v, bool) for v in (rx, ry, rw, rh)):
                 return None
-            x1 = max(0, min(int(rx), img_w))
-            y1 = max(0, min(int(ry), img_h))
-            x2 = max(0, min(int(rx + rw), img_w))
-            y2 = max(0, min(int(ry + rh), img_h))
+            # 与任务卡片的坐标读取规则一致，避免字符串拼接或窄整数相加溢出。
+            rx, ry, rw, rh = map(int, (rx, ry, rw, rh))
+            x1 = max(0, min(rx, img_w))
+            y1 = max(0, min(ry, img_h))
+            x2 = max(0, min(rx + rw, img_w))
+            y2 = max(0, min(ry + rh, img_h))
             if x2 <= x1 or y2 <= y1:
                 return None
             crop = screenshot[y1:y2, x1:x2]

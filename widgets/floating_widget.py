@@ -335,7 +335,10 @@ class FloatingWidget(QWidget):
         action_stop.setEnabled(
             bool(self._main_win._engine and self._main_win._engine.isRunning())
         )
-        action = menu.exec(event.globalPos())
+        try:
+            action = menu.exec(event.globalPos())
+        finally:
+            menu.deleteLater()
         if action == action_restore:
             self._restore_main_window()
         elif action == action_stop:

@@ -6,8 +6,8 @@ from unittest.mock import patch
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
 from PyQt6.QtCore import QCoreApplication, QEvent, QEventLoop, QPoint, QTimer
-from PyQt6.QtGui import QColor
-from PyQt6.QtWidgets import QApplication, QLabel, QToolTip
+from PyQt6.QtGui import QColor, QContextMenuEvent
+from PyQt6.QtWidgets import QApplication, QLabel, QMenu, QMessageBox, QToolTip
 
 try:
     from _test_helpers import setup_isolated_env
@@ -36,6 +36,21 @@ class RefactorRegressionTests(unittest.TestCase):
         self.assertTrue(self.window.chk_stop_enabled.isChecked())
         self.window.chk_stop_enabled.setChecked(False)
         self.assertFalse(self.window.chk_stop_enabled.isChecked())
+
+    def test_temporary_dialog_and_floating_menu_release_after_use(self):
+        fw = self.window._ensure_floating_widget()
+        event = QContextMenuEvent(QContextMenuEvent.Reason.Mouse, QPoint(), QPoint())
+        for _ in range(2):
+            msg = self.window._styled_msgbox()
+            button = msg.addButton("完成", QMessageBox.ButtonRole.AcceptRole)
+            QTimer.singleShot(0, button.click)
+            self.window._exec_msgbox_centered(msg)
+            self.assertEqual(msg.clickedButton(), button)
+            with patch.object(QMenu, "exec", return_value=None):
+                fw.contextMenuEvent(event)
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+            self.assertEqual(self.window.findChildren(QMessageBox), [])
+            self.assertEqual(fw.findChildren(QMenu), [])
 
     def test_empty_hotkey_list_stays_empty_after_restore(self):
         self.window._settings_page.apply_ui_settings({"hotkeys": []})

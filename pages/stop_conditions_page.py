@@ -3,7 +3,6 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import logging
-import math
 import os
 import re
 
@@ -24,7 +23,7 @@ from styles.icons import IconButton, ICON_BTN
 from styles.qss import get_secondary_btn_qss
 from pages.utils import (
     DefaultIntValidator, NoWheelComboBox, NoWheelSlider,
-    capture_screen_region_image, make_settings_card, safe_int,
+    capture_screen_region_image, config_bool, make_settings_card, match_threshold, safe_int,
 )
 
 logger = logging.getLogger(__name__)
@@ -276,9 +275,6 @@ class StopConditionsPage(QWidget):
 
         layout.addStretch(1)
 
-        # 初始禁用状态由 MainWindow._setup_ui 在快捷引用建立后统一调用
-        # self._main_win._set_stop_controls_enabled(False)
-
         scroll.setWidget(self.container)
         page_layout.addWidget(scroll, 1)
 
@@ -503,27 +499,15 @@ class StopConditionsPage(QWidget):
                 return
             sc = {}
 
-        def _safe_threshold(val, default: int = 90) -> int:
-            if isinstance(val, bool) or val is None:
-                return default
-            try:
-                number = float(val)
-                if not math.isfinite(number):
-                    return default
-                value = int(round(number * 100)) if 0.0 < number <= 1.0 else int(round(number))
-                return max(50, min(99, value))
-            except (ValueError, TypeError, OverflowError):
-                return default
-
         try:
             self.chk_stop_enabled.blockSignals(True)
-            self.chk_stop_enabled.setChecked(bool(sc.get("enabled", False)))
+            self.chk_stop_enabled.setChecked(config_bool(sc.get("enabled")))
             self.chk_stop_enabled.blockSignals(False)
 
             raw_tc = sc.get("task_exec_count")
             tc = raw_tc if isinstance(raw_tc, dict) else {}
             self.chk_stop_cond1.blockSignals(True)
-            self.chk_stop_cond1.setChecked(bool(tc.get("enabled", False)))
+            self.chk_stop_cond1.setChecked(config_bool(tc.get("enabled")))
             self.chk_stop_cond1.blockSignals(False)
             count = safe_int(tc.get("count"), 5)
             self.edit_stop_exec_count.setText(str(count if count > 0 else 5))
@@ -546,7 +530,7 @@ class StopConditionsPage(QWidget):
             raw_rl = sc.get("run_time_limit")
             rl = raw_rl if isinstance(raw_rl, dict) else {}
             self.chk_stop_cond2.blockSignals(True)
-            self.chk_stop_cond2.setChecked(bool(rl.get("enabled", False)))
+            self.chk_stop_cond2.setChecked(config_bool(rl.get("enabled")))
             self.chk_stop_cond2.blockSignals(False)
             run_minutes = safe_int(rl.get("minutes"), 10)
             self.edit_stop_run_minutes.setText(str(run_minutes if run_minutes > 0 else 10))
@@ -554,9 +538,9 @@ class StopConditionsPage(QWidget):
             raw_ims = sc.get("image_match_stop")
             ims = raw_ims if isinstance(raw_ims, dict) else {}
             self.chk_stop_cond3.blockSignals(True)
-            self.chk_stop_cond3.setChecked(bool(ims.get("enabled", False)))
+            self.chk_stop_cond3.setChecked(config_bool(ims.get("enabled")))
             self.chk_stop_cond3.blockSignals(False)
-            self.slider_stop_threshold.setValue(_safe_threshold(ims.get("threshold"), 90))
+            self.slider_stop_threshold.setValue(match_threshold(ims.get("threshold")))
 
             raw_img = stop_image_path if stop_image_path is not None else ims.get("image_path")
             image_path = raw_img.strip() if isinstance(raw_img, str) and raw_img.strip() else None
@@ -608,7 +592,7 @@ class StopConditionsPage(QWidget):
             raw_nmt = sc.get("no_match_timeout")
             nmt = raw_nmt if isinstance(raw_nmt, dict) else {}
             self.chk_stop_cond4.blockSignals(True)
-            self.chk_stop_cond4.setChecked(bool(nmt.get("enabled", False)))
+            self.chk_stop_cond4.setChecked(config_bool(nmt.get("enabled")))
             self.chk_stop_cond4.blockSignals(False)
             idle_minutes = safe_int(nmt.get("minutes"), 5)
             self.edit_stop_idle_minutes.setText(str(idle_minutes if idle_minutes > 0 else 5))

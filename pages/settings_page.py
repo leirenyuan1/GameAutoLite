@@ -18,7 +18,7 @@ from styles.colors import (
 from styles.icons import IconButton, ICON_BTN
 from pages.utils import (
     DefaultIntValidator, NoWheelComboBox, NoWheelSlider,
-    make_settings_card, safe_int,
+    config_bool, make_settings_card, safe_int,
 )
 
 if TYPE_CHECKING:
@@ -346,7 +346,7 @@ class SettingsPage(QWidget):
             key = normalize_hotkey(raw)
             if key and key not in seen:
                 seen.add(key)
-                enabled = bool(h.get("enabled", True)) if isinstance(h, dict) else True
+                enabled = config_bool(h.get("enabled"), True) if isinstance(h, dict) else True
                 norm.append({"key": key, "enabled": enabled})
         self._hotkeys = norm
         self._rebuild_hotkey_list()
@@ -523,10 +523,9 @@ class SettingsPage(QWidget):
         elif isinstance(raw_hotkeys, str):
             raw_hotkeys = [raw_hotkeys]
         elif not isinstance(raw_hotkeys, list):
-            raw_hotkeys = ["f8"] if global_settings.get("f8_enabled", True) else []
+            raw_hotkeys = ["f8"] if config_bool(global_settings.get("f8_enabled"), True) else []
 
-        raw_hk_enabled = global_settings.get("hotkeys_enabled", True)
-        hk_enabled = raw_hk_enabled if isinstance(raw_hk_enabled, bool) else True
+        hk_enabled = config_bool(global_settings.get("hotkeys_enabled"), True)
         global_settings["hotkeys_enabled"] = hk_enabled
         self.chk_hotkeys_enabled.blockSignals(True)
         self.chk_hotkeys_enabled.setChecked(hk_enabled)
@@ -536,7 +535,7 @@ class SettingsPage(QWidget):
 
         def _set_checked(widget, value) -> None:
             widget.blockSignals(True)
-            widget.setChecked(bool(value))
+            widget.setChecked(config_bool(value))
             widget.blockSignals(False)
 
         _set_checked(self.chk_top, global_settings.get("always_on_top", False))

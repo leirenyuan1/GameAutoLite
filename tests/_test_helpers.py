@@ -31,18 +31,18 @@ def setup_isolated_env(
         "SCREENSHOTS_DIR": shots_dir,
     }
     if mock_config_io:
-        replacements["load_config"] = Mock(return_value=None)
+        replacements["load_config_status"] = Mock(return_value=(None, None, False))
         replacements["save_config"] = Mock(return_value=True)
 
-    for name, val in replacements.items():
-        stack.enter_context(patch.object(config_manager, name, val))
+    # 先导入，再逐一隔离。避免模块首次导入时永久绑定本用例的临时路径或 Mock。
+    modules = [config_manager, import_module("pages.stop_conditions_page"),
+               import_module("widgets.task_card"), import_module("main_window")]
 
     from hotkey_manager import HotkeyManager
     for name, val in {"register_all": [], "unregister_all": None}.items():
         stack.enter_context(patch.object(HotkeyManager, name, return_value=val))
 
-    for mod_name in ("pages.stop_conditions_page", "widgets.task_card", "main_window"):
-        mod = import_module(mod_name)
+    for mod in modules:
         for name, val in replacements.items():
             if hasattr(mod, name):
                 stack.enter_context(patch.object(mod, name, val))

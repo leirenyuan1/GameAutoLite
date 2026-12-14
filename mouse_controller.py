@@ -295,7 +295,7 @@ def click_in_regions(
                 rx, ry, rw, rh = int(r[0]), int(r[1]), int(r[2]), int(r[3])
                 if rw > 0 and rh > 0:
                     valid_regions.append((rx, ry, rw, rh))
-            except (ValueError, TypeError):
+            except (ValueError, TypeError, OverflowError):
                 continue
     if not valid_regions:
         return []

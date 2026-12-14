@@ -16,7 +16,7 @@ from config_manager import (
     export_scheme, write_scheme_file, parse_scheme_file,
     restore_task_image, restore_stop_image, store_image_bytes,
 )
-from pages.utils import assign_task_names
+from pages.utils import assign_task_names, config_bool
 from styles.colors import (
     CLR_CARD_BG, CLR_CARD_BORDER, CLR_TEXT_MAIN, CLR_BTN_PRIMARY,
 )
@@ -49,7 +49,11 @@ def exec_msgbox_centered(main_win: MainWindow, msg: QMessageBox) -> None:
     if screen is not None:
         geo = screen.availableGeometry()
         msg.move(geo.center().x() - msg.width() // 2, geo.center().y() - msg.height() // 2)
-    msg.exec()
+    try:
+        msg.exec()
+    finally:
+        # 调用方还要同步读取 clickedButton()，回到事件循环后再释放。
+        msg.deleteLater()
 
 
 def export_scheme_dialog(main_win: MainWindow) -> None:
@@ -87,6 +91,10 @@ def export_scheme_dialog(main_win: MainWindow) -> None:
         missing_embed += 1
 
     try:
+        # 导出前按导入时的规则检查，防止写出无法还原的方案或覆盖已有的有效备份。
+        for task in export_obj["tasks"]:
+            _decode_embedded_image(task.get("image_data"), f"任务「{task['name']}」", exporting=True)
+        _decode_embedded_image(export_obj.get("stop_image_data"), "停止条件", exporting=True)
         write_scheme_file(path, export_obj)
         msg = styled_msgbox(main_win)
         msg.setWindowTitle("导出成功")
@@ -122,9 +130,9 @@ def _is_task_item(item: object) -> bool:
     ))
 
 
-def _decode_embedded_image(value: object, label: str) -> bytes | None:
+def _decode_embedded_image(value: object, label: str, *, exporting: bool = False) -> bytes | None:
     """兼容旧方案的缺图和分行 Base64，同时要求预览与识别都能解码。"""
-    if value is None or value == "":
+    if value is None or (value == "" and not exporting):
         return None
     if isinstance(value, str):
         try:
@@ -134,6 +142,8 @@ def _decode_embedded_image(value: object, label: str) -> bytes | None:
                 return raw
         except (ValueError, cv2.error):
             pass
+    if exporting:
+        raise ValueError(f"{label}的图片已损坏，请重新上传或截图后再导出。")
     raise ValueError(f"{label}的内嵌图片已损坏，请重新导出方案。")
 
 
@@ -201,7 +211,7 @@ def import_scheme_dialog(main_win: MainWindow) -> None:
     apply_stop_conditions = is_replace
 
     if (clicked == btn_append and isinstance(imported_stop_conditions, dict)
-            and imported_stop_conditions.get("enabled", False)):
+            and config_bool(imported_stop_conditions.get("enabled"))):
         msg_sc = styled_msgbox(main_win)
         msg_sc.setWindowTitle("导入停止条件")
         msg_sc.setText("新增方案包含停止条件，是否覆盖当前的停止条件？")
@@ -232,7 +242,7 @@ def import_scheme_dialog(main_win: MainWindow) -> None:
             target = renamed_map.get(name.strip()) if isinstance(name, str) else None
             tc["task_name"] = target or ""
             if not target:
-                missing_target = bool(tc.get("enabled") or name)
+                missing_target = config_bool(tc.get("enabled")) or bool(name)
                 tc["enabled"] = False
 
     try:

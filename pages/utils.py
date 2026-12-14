@@ -3,6 +3,7 @@ pages 共享辅助函数 (pages/utils.py)
 """
 
 import logging
+import math
 import os
 import re
 import time
@@ -31,6 +32,32 @@ def safe_int(value, default: int = 0) -> int:
         return int(value)
     except (ValueError, TypeError, OverflowError):
         return default
+
+
+def config_bool(value: object, default: bool = False) -> bool:
+    """兼容旧设置中的 0/1 和字符串开关，避免将非空的 'false' 视作已启用。"""
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in ("false", "0", "off", "no", ""):
+            return False
+        if normalized in ("true", "1", "on", "yes"):
+            return True
+    if isinstance(value, (bool, int, float)) and value in (0, 1):
+        return bool(value)
+    return default
+
+
+def match_threshold(value: object) -> int:
+    """任务和停止图的匹配阈值均接受百分数及旧版小数。"""
+    if not isinstance(value, bool):
+        try:
+            number = float(value)
+            if math.isfinite(number):
+                percent = round(number * 100) if 0 < number <= 1 else round(number)
+                return max(50, min(99, percent))
+        except (ValueError, TypeError, OverflowError):
+            pass
+    return 90
 
 
 def deduplicate_task_name(

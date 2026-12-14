@@ -19,7 +19,6 @@
 from __future__ import annotations
 
 import logging
-import cv2
 import numpy as np
 
 from PyQt6.QtCore import Qt, QEventLoop, QPoint, QRect
@@ -67,11 +66,13 @@ class _OverlayWidget(QWidget):
     def _init_frozen_background(self) -> None:
         """抓取全屏底图并初始化高分屏 QPixmap (FEAT-01)."""
         try:
-            self._frozen_bgr = image_engine.take_screenshot()
-            # 转为 RGB 后构建 QPixmap（fromImage 同步拷贝至独立绘图设备，无需额外复制全屏 QImage 缓冲区）
-            rgb = cv2.cvtColor(self._frozen_bgr, cv2.COLOR_BGR2RGB)
-            h, w, ch = rgb.shape
-            qimg = QImage(rgb.data, w, h, ch * w, QImage.Format.Format_RGB888)
+            # 直接借用冻结帧的 BGR 缓冲区。正常截图已经连续，只有非连续切片才需复制。
+            bgr = np.ascontiguousarray(image_engine.take_screenshot())
+            h, w, ch = bgr.shape
+            if ch != 3 or bgr.dtype != np.uint8:
+                raise ValueError("框选底图需为 8 位三通道 BGR 图像")
+            self._frozen_bgr = bgr
+            qimg = QImage(bgr.data, w, h, bgr.strides[0], QImage.Format.Format_BGR888)
             self._bg_pixmap = QPixmap.fromImage(qimg)
             # 设置 DPI 缩放比，确保在逻辑窗口坐标系下 drawPixmap 1:1 铺满
             ratio = self._screen_dpr()

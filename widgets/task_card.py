@@ -2,10 +2,8 @@
 可折叠任务卡片 (widgets/task_card.py)
 """
 from __future__ import annotations
-from typing import TYPE_CHECKING
 
 import logging
-import math
 import os
 
 from PyQt6.QtCore import Qt, pyqtSignal, QPropertyAnimation, QEasingCurve, QTimer, QSize, QSignalBlocker
@@ -21,7 +19,7 @@ import overlay_selector
 from config_manager import SCREENSHOTS_DIR, archive_local_image
 from pages.utils import (
     DefaultIntValidator, NoWheelComboBox, NoWheelSlider,
-    capture_screen_region_image,
+    capture_screen_region_image, config_bool, match_threshold,
 )
 from styles.icons import IconButton, ICON_BTN, ICON_CARD
 from styles.colors import (
@@ -34,9 +32,6 @@ from widgets.match_highlight_overlay import MatchHighlightOverlay
 from styles.qss import get_secondary_btn_qss
 
 _MatchHighlightOverlay = MatchHighlightOverlay
-
-if TYPE_CHECKING:
-    from main_window import MainWindow
 
 logger = logging.getLogger(__name__)
 
@@ -1061,8 +1056,7 @@ class CollapsibleTaskCard(QFrame):
         self.name_edit.setText(clean_name)
         self._last_valid_name = clean_name
         self._name_has_error = False
-        raw_en = data.get("enabled", True)
-        enabled = raw_en if isinstance(raw_en, bool) else (True if raw_en is None else bool(raw_en))
+        enabled = config_bool(data.get("enabled"), True)
         self.chk_enabled.setChecked(enabled)
         self._is_enabled = enabled
         self._update_header_style()
@@ -1098,17 +1092,7 @@ class CollapsibleTaskCard(QFrame):
                     f"border: 1px solid {CLR_CARD_BORDER}; border-radius: 6px;"
                 )
                 self.img_preview.setToolTip("")
-        raw_threshold = data.get("threshold", 90)
-        th_val = 90
-        if not isinstance(raw_threshold, bool) and raw_threshold is not None:
-            try:
-                th_f = float(raw_threshold)
-                if math.isfinite(th_f):
-                    th_val = int(round(th_f * 100)) if 0.0 < th_f <= 1.0 else int(round(th_f))
-                    th_val = max(50, min(99, th_val))
-            except (ValueError, TypeError, OverflowError):
-                pass
-        self.slider.setValue(th_val)
+        self.slider.setValue(match_threshold(data.get("threshold")))
 
         self._apply_roi(data.get("search_region"))
         self._region = _read_region(data.get("region"))
@@ -1135,7 +1119,7 @@ class CollapsibleTaskCard(QFrame):
         self.edit_cooldown_min.setText(str(0 if c_min is None else c_min))
         self.edit_cooldown_max.setText(str(0 if c_max is None else c_max))
 
-        self._set_region_mode(bool(data.get("click_on_match")), bool(data.get("multi_region")))
+        self._set_region_mode(config_bool(data.get("click_on_match")), config_bool(data.get("multi_region")))
 
         # 向后兼容: 旧配置 click_mode → click_count
         click_count = data.get("click_count")

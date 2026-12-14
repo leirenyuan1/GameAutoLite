@@ -158,11 +158,77 @@ class ConfigAndSchemeTests(unittest.TestCase):
         self.assertFalse(page.chk_stop_cond3.isChecked())
         self.assertEqual(page.stop_img_preview.text(), "图片已丢失")
 
+    def test_moved_config_reconnects_only_identifiable_archived_images(self):
+        import config_manager
+
+        raw = _make_png_bytes()
+        old_dir = os.path.join(self.tmp, "旧版", "screenshots")
+        os.makedirs(old_dir)
+        current = config_manager.store_image_bytes("奖励.png", raw)
+        old = os.path.join(old_dir, os.path.basename(current))
+        stop_name = "stop_capture_1700000000000.png"
+        local_stop = os.path.join(self.shots_dir, stop_name)
+        with open(local_stop, "wb") as f:
+            f.write(raw)
+        other = os.path.join(self.tmp, "用户图片", os.path.basename(current))
+        conflict = os.path.join(old_dir, "capture_1700000000001.png")
+        with open(conflict, "wb") as f:
+            f.write(raw)
+        with open(os.path.join(self.shots_dir, os.path.basename(conflict)), "wb") as f:
+            f.write(_make_png_bytes(color=0xFF123456))
+        stale = os.path.join(old_dir, "错误_00000000.png")
+        with open(os.path.join(self.shots_dir, os.path.basename(stale)), "wb") as f:
+            f.write(raw)
+        tasks = [{"name": str(i), "image_path": path} for i, path in enumerate((old, other, conflict, stale))]
+        stop = {"enabled": True, "image_path": os.path.join(old_dir, stop_name)}
+        self.assertTrue(config_manager.save_config({"stop_conditions": {"image_match_stop": stop}}, tasks))
+        win = self._window()
+        self.assertEqual([c._image_path for c in win._task_cards], [current, other, conflict, stale])
+        self.assertEqual(win._stop_image_path, local_stop)
+        self.assertTrue(win.chk_stop_cond3.isChecked())
+        self.assertTrue(win._save_config())
+        with open(self.cfg_path, encoding="utf-8") as f:
+            saved = json.load(f)
+        self.assertEqual(saved["tasks"][0]["image_path"], current)
+        self.assertEqual(saved["settings"]["stop_conditions"]["image_match_stop"]["image_path"], local_stop)
+
+    def test_unreadable_config_is_protected_even_when_exists_reports_false(self):
+        import config_manager
+
+        with patch("os.path.exists", return_value=False), patch("builtins.open", side_effect=PermissionError):
+            data, warning, blocked = config_manager.load_config_status()
+        self.assertIsNone(data)
+        self.assertTrue(warning)
+        self.assertTrue(blocked)
+
+    def test_legacy_boolean_values_and_thresholds_agree_across_pages(self):
+        import config_manager
+
+        settings = {"always_on_top": "false", "auto_minimize": "0", "hotkeys_enabled": "false",
+                    "show_floating_widget": "off", "hotkeys": [{"key": "f8", "enabled": "FALSE"}],
+                    "stop_conditions": {"enabled": "0", "run_time_limit": {"enabled": "false"},
+                                        "image_match_stop": {"threshold": "0.86"}}}
+        task = {"name": "旧任务", "enabled": "false", "click_on_match": "0", "multi_region": "true",
+                "threshold": "0.86"}
+        self.assertTrue(config_manager.save_config(settings, [task]))
+        win = self._window()
+        card = win._task_cards[0].to_dict()
+        self.assertFalse(card["enabled"] or card["click_on_match"])
+        self.assertTrue(card["multi_region"])
+        self.assertEqual(card["threshold"], 86)
+        self.assertEqual(win.slider_stop_threshold.value(), 86)
+        self.assertFalse(win.chk_stop_enabled.isChecked() or win.chk_stop_cond2.isChecked())
+        self.assertFalse(win.chk_top.isChecked() or win.chk_auto_minimize.isChecked() or win.chk_floating.isChecked())
+        self.assertFalse(win._settings_page.chk_hotkeys_enabled.isChecked())
+        self.assertFalse(win._settings_page._hotkeys[0]["enabled"])
+        messages = self._import(win, {"tasks": [task], "stop_conditions": settings["stop_conditions"]}, "新增")
+        self.assertNotIn("导入停止条件", messages)
+
     def test_scheme_replace_with_empty_or_invalid_tasks_keeps_existing_cards(self):
         import main_window
         from pages import scheme_io
 
-        with patch.object(main_window, "load_config", Mock(return_value=None)), \
+        with patch.object(main_window, "load_config_status", return_value=(None, None, False)), \
              patch.object(main_window, "save_config", Mock(return_value=True)):
             win = main_window.MainWindow()
             self.addCleanup(win.close)
@@ -409,6 +475,8 @@ class ConfigAndSchemeTests(unittest.TestCase):
         with patch.object(win, "_save_config") as save:
             for invalid in ({}, {"other": 1}, {"name": "  "}):
                 self.assertIn("导入失败", self._import(win, {"tasks": [invalid]}))
+            for sc in (42, [], {"run_time_limit": "损坏"}, {"image_match_stop": []}):
+                self.assertIn("导入失败", self._import(win, {"tasks": [{"name": "新任务"}], "stop_conditions": sc}))
             self.assertIn("已禁用替换", self._import(win, mixed))
             with patch.object(win, "_config_save_blocked", True):
                 self.assertIn("保护", self._import(win, [{"name": "新任务"}]))
@@ -502,6 +570,28 @@ class ConfigAndSchemeTests(unittest.TestCase):
             self.assertEqual(os.listdir(self.shots_dir), ["old.png"])
         self._import(win, [{"name": "旧任务", "image_filename": "old.png"}])
         self.assertEqual(win._task_cards[0]._image_path, old_image)
+
+    def test_export_corrupt_task_or_stop_image_preserves_existing_scheme(self):
+        from pages import scheme_io
+
+        win = self._window()
+        bad = os.path.join(self.tmp, "损坏.png")
+        dest = os.path.join(self.tmp, "旧方案.galt")
+        with open(bad, "wb") as f:
+            f.write(b"not a PNG")
+        with open(dest, "w", encoding="utf-8") as f:
+            f.write("原方案")
+        with patch.object(scheme_io.QFileDialog, "getSaveFileName", return_value=(dest, "")), \
+             patch.object(scheme_io, "exec_msgbox_centered") as message:
+            for is_stop in (False, True):
+                win._task_cards[0]._image_path = None if is_stop else bad
+                win._stop_image_path = bad if is_stop else None
+                win._on_export()
+                msg = message.call_args.args[1]
+                self.assertEqual(msg.windowTitle(), "导出失败")
+                self.assertIn("停止条件" if is_stop else "任务1", msg.text())
+                with open(dest, encoding="utf-8") as f:
+                    self.assertEqual(f.read(), "原方案")
 
     def test_import_maps_only_incoming_names_and_never_reuses_previous_stop_image(self):
         win = self._window()

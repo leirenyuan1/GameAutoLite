@@ -124,8 +124,10 @@ groups.canvas=async()=>{
     const before=await page.evaluate(()=>({data:appState.phone.screen.data,pointer:{...appState.game.pointer},at:appState.phone.screen.at}));
     await page.evaluate(()=>{window.__motionSamples=[];window.__sampleMotion=true;function sample(){if(!window.__sampleMotion)return;if(appState.game.motion)window.__motionSamples.push({x:appState.game.pointer.x,y:appState.game.pointer.y,visible:gameCanvas.getBoundingClientRect().width>0});requestAnimationFrame(sample);}requestAnimationFrame(sample);});
     await page.locator(entry==='phone'?'#phone-toggle':'#engine-toggle').click();
+    if(mode==='hidden')await page.evaluate(()=>{appState.game.ripples.push({x:0,y:0,at:performance.now()-1000,expired:true});});
     if(mode==='reveal'){await page.waitForFunction(()=>!!appState.game.motion);await page.locator('#show-game').click();}
     await page.waitForFunction(()=>!appState.engine.running&&appState.engine.runTriggers===2,null,{timeout:15000});
+    if(mode==='hidden')assert.equal(await page.evaluate(()=>appState.game.ripples.some(r=>r.expired)),false);
     await page.locator('#phone-screen-btn').click();
     const after=await page.evaluate(()=>{window.__sampleMotion=false;return {data:appState.phone.screen.data,at:appState.phone.screen.at,pointer:{...appState.game.pointer},trace:appState.game.trace,clicks:appState.engine.runClicks,triggers:appState.engine.runTriggers,samples:window.__motionSamples,engineTimers:lifecycle.engine.timers.size,engineFrames:lifecycle.engine.frames.size,stats:statsTotals(appState.stats.session)};});
     assert.notEqual(after.data,before.data);assert.notDeepEqual(after.pointer,before.pointer);assert.ok(after.at>before.at);assert.equal(after.clicks,4);assert.equal(after.triggers,2);assert.equal(after.stats.clicks,4);assert.equal(after.stats.matches,2);assert.equal(after.engineTimers,0);assert.equal(after.engineFrames,0);assert.ok(after.samples.length>5);
@@ -181,7 +183,7 @@ async function makeBackup(page) {return page.evaluate(()=>({format:'GameAutoLite
 async function showHistory(page) {await page.locator('#nav-dashboard').click();await page.locator('[data-mode="history"]').click();}
 async function storedState(page) {return page.evaluate(()=>({config:configSnapshot(),stats:statsEnvelope(),configRaw:localStorage.getItem(STORAGE_KEY),statsRaw:localStorage.getItem(STATS_KEY)}));}
 async function seedStatsAndReload(page,stats) {
-  // 新文档启动前注入；避免旧文档 pagehide 的正常保存覆盖测试种子。
+  // 在新文档启动前注入，使统计恢复用例与上一页的状态独立。
   await page.addInitScript(()=>{const seed=sessionStorage.getItem('phase4-stats-seed');if(seed!==null){localStorage.setItem('gameautolite.demo.stats.v1',seed);sessionStorage.removeItem('phase4-stats-seed');}});
   await page.evaluate(raw=>sessionStorage.setItem('phase4-stats-seed',raw),JSON.stringify(stats));await page.reload();
 }
@@ -195,6 +197,38 @@ async function importSource(page,source,success=true) {
   return page.locator('#toast').textContent();
 }
 groups.data=async()=>{
+  await test('unmatched scans persist periodically without rebuilding hidden dashboard',async page=>{
+    await page.evaluate(()=>{
+      appState.tasks.forEach(task=>{task.threshold=99;});appState.settings.scanInterval=20;
+      startEngine();window.__renders=0;
+      const render=renderDashboard;renderDashboard=()=>{window.__renders++;return render();};
+    });
+    await page.waitForFunction(()=>JSON.parse(localStorage.getItem(STATS_KEY)).session.scans>0,null,{timeout:5000});
+    const state=await page.evaluate(()=>{
+      const result={renders:window.__renders,scans:appState.stats.session.scans,clicks:appState.engine.runClicks,running:appState.engine.running};
+      stopEngine();result.pending=lifecycle.ui.has('stats-save');result.saved=JSON.parse(localStorage.getItem(STATS_KEY)).session.scans;
+      return result;
+    });
+    assert.ok(state.running && state.scans>0);assert.equal(state.clicks,0);assert.equal(state.renders,0);
+    assert.equal(state.pending,false);assert.equal(state.saved,state.scans);return state;
+  });
+  await test('unreadable browser storage survives bootstrap and editing until confirmed recovery',async page=>{
+    const backup=await makeBackup(page);
+    for(const raw of ['{broken',JSON.stringify({version:2}),JSON.stringify({version:1,tasks:{},history:[],session:[]})]){
+      await page.evaluate(value=>{localStorage.setItem(STORAGE_KEY,value);localStorage.setItem(STATS_KEY,value);},raw);
+      await page.reload();
+      await renameFirst(page,'临时编辑');
+      const protectedState=await page.evaluate(()=>{
+        persistStats();return {config:localStorage.getItem(STORAGE_KEY),stats:localStorage.getItem(STATS_KEY),
+          notices:[$('storage-indicator').textContent,$('stats-storage').textContent]};
+      });
+      assert.equal(protectedState.config,raw);assert.equal(protectedState.stats,raw);
+      for(const notice of protectedState.notices)assert.match(notice,/保留原数据/);
+    }
+    await importObject(page,backup,'recover-original');
+    const restored=await storedState(page);
+    assert.deepEqual(JSON.parse(restored.configRaw),backup.config);assert.deepEqual(JSON.parse(restored.statsRaw),backup.stats);
+  });
   await test('P4-03 business invariants both scopes and unchanged rejected imports',async page=>{
     const base=await makeBackup(page),results=[];
     const cases=[
@@ -364,18 +398,26 @@ groups.integration=async()=>{
     await page.locator('#nav-dashboard').click();
     assert.ok((await page.locator('#rank-matches').innerText()).includes('改名后同步看板'));
     await page.locator('#nav-tasks').click();await page.locator('[data-action="region"]').first().click();
+    assert.ok(await page.locator('#import-backup').isDisabled());
     await page.locator('#nav-dashboard').click();await page.locator('#expand-scatter').click();
     assert.equal(await page.evaluate(()=>$('scatter-dialog').open),true);
     await page.keyboard.press('F8');assert.equal(await page.evaluate(()=>appState.engine.running),false);
     await page.keyboard.press('Escape');
     assert.deepEqual(await page.evaluate(()=>({dialog:$('scatter-dialog').open,selecting:!!appState.ui.selection})),{dialog:false,selecting:true});
     await page.keyboard.press('Escape');assert.equal(await page.evaluate(()=>!!appState.ui.selection),false);
+    assert.ok(await page.locator('#import-backup').isEnabled());
     return {ok:true};
   });
   await test('integration clear stats resets both scopes and empty trend and persists',async page=>{
     await configureRun(page);await connect(page);await page.locator('#engine-toggle').click();
     await page.locator('#nav-dashboard').click();assert.equal(await page.locator('#clear-stats').isDisabled(),true);
+    assert.ok(await page.locator('#import-backup').isDisabled());
     await page.waitForFunction(()=>appState.engine.phase==='stopped-count');
+    assert.ok(await page.locator('#import-backup').isEnabled());
+    assert.equal(await page.evaluate(()=>{
+      drawTrend();const canvas=$('trend-canvas'),before=canvas.toDataURL(),clock=Date.now;
+      try{Date.now=()=>clock()+3600000;drawTrend();return before===canvas.toDataURL();}finally{Date.now=clock;}
+    }),true);
     assert.equal(await page.locator('#clear-stats').isDisabled(),false);
     assert.equal(await page.evaluate(()=>'trendBaseline' in appState.stats),false);
     await page.locator('#clear-stats').click();

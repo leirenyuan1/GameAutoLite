@@ -1,5 +1,6 @@
 """主窗口、浮窗坐标记忆、代次过滤、部分点击与选区防护边界测试。"""
 import os
+import threading
 import time
 import unittest
 from types import SimpleNamespace
@@ -48,6 +49,21 @@ class UIEdgeCasesTests(unittest.TestCase):
         self.win._stop_conditions_page.refresh_task_combo([])
         self.assertFalse(self.win.chk_stop_cond1.isChecked())
 
+    def test_move_updates_stop_list_without_changing_target(self):
+        win = self.win
+        second = win._add_task({"name": "第二项"})
+        win.chk_stop_enabled.setChecked(True)
+        win.chk_stop_cond1.setChecked(True)
+        win.combo_stop_task.setCurrentIndex(1)
+        win._move_task_up(second)
+        names = [win.combo_stop_task.itemText(i) for i in range(win.combo_stop_task.count())]
+        self.assertEqual(names, ["第二项", "任务1"])
+        self.assertEqual(win.combo_stop_task.currentIndex(), 0)
+        self.assertTrue(win.chk_stop_cond1.isChecked())
+        with patch.object(win, "_moveAnimating", True), patch("pages.scheme_io.import_scheme_dialog") as load:
+            win._on_import()
+            load.assert_not_called()
+
     def test_status_update_and_generation_filter_for_task_names_with_keywords(self):
         self.win._on_status_update("匹配到「关闭运行中「测试」弹窗」, 延迟 250ms 后点击")
         self.assertEqual(self.win.sidebar.status_line2.text(), "识别: 关闭运行中「测试」弹窗")
@@ -91,6 +107,46 @@ class UIEdgeCasesTests(unittest.TestCase):
         self.assertEqual(self.win._dashboard_page._history["total_scans"], 2)
         self.assertEqual(self.win._dashboard_page._history["total_clicks"], 1)
         self.assertEqual(self.win._dashboard_page._history["total_matches"], 0)
+
+    def test_manual_stop_harvests_complete_trigger_once_after_disconnect(self):
+        from engine import EngineThread
+
+        win = self.win
+        dp = win._dashboard_page
+        dp.on_engine_started()
+        task = {"name": "连击任务", "image_path": "test.png", "threshold": 85, "click_count": 2,
+                "click_on_match": True, "delay_min": 0, "delay_max": 0}
+        eng = EngineThread([task], preloaded_templates={"test.png": object()})
+        eng.task_triggered.connect(win._on_engine_task_routed)
+        win._engine = eng
+        last_click = threading.Event()
+
+        def finish_clicks(*_args, stop_event, **_kwargs):
+            # 最后一次点击已完成，等主线程断开信号并置停后才返回整组结果。
+            last_click.set()
+            if not stop_event.wait(5):
+                return []
+            return [(5, 5, 0.1, 0.1), (6, 5, 0.2, 0.1)]
+
+        with patch("image_engine.take_screenshot", return_value=object()), \
+             patch("image_engine.find_template_with_score", return_value=(5, 5, 10, 10, 0.96)), \
+             patch("mouse_controller.click_in_region_multi", side_effect=finish_clicks):
+            eng.start()
+            try:
+                self.assertTrue(last_click.wait(3))
+            finally:
+                win._stop_engine()
+
+        self.app.processEvents()
+        self.assertFalse(eng.isRunning())
+        self.assertEqual(eng.failure_reason, "")
+        self.assertIsNone(eng.final_task_trigger)
+        self.assertFalse(win._finalize_stopped_engine(eng))
+        expected = {"matches": 1, "clicks": 2, "total_score": 96.0}
+        self.assertEqual(dp._session["task_stats"]["连击任务"], expected)
+        self.assertEqual(dp._history["task_stats"]["连击任务"], expected)
+        self.assertEqual(len(dp._scatter_points), 2)
+        self.assertEqual(win._remote_status_cache["total_matches"], 1)
 
     def test_partial_clicks_recorded_without_incrementing_matches_or_score(self):
         dp = self.win._dashboard_page
@@ -141,6 +197,40 @@ class UIEdgeCasesTests(unittest.TestCase):
             self.win._start_engine()
 
         self.assertIn("条件三", self.win.sidebar.nav_stop.toolTip())
+
+    def test_empty_stop_conditions_require_confirmation_after_missing_image(self):
+        win = self.win
+        win._stop_conditions_page.apply_stop_conditions({
+            "enabled": True,
+            "image_match_stop": {"enabled": True, "image_path": os.path.join(self.shots_dir, "丢失.png")},
+        })
+        self.assertFalse(win.chk_stop_cond3.isChecked())
+        task = {"name": "任务1", "image_path": "task.png"}
+        with patch.object(win, "_collect_task_configs", return_value=[task]), \
+             patch("image_engine.load_template", return_value=object()), \
+             patch.object(QApplication, "platformName", return_value="windows"), \
+             patch.object(win, "isVisible", return_value=True), \
+             patch.object(win, "_exec_msgbox_centered") as confirm, \
+             patch("main_window.EngineThread.start") as start:
+            win._start_engine()
+            confirm.assert_called_once()
+            self.assertIn("无停止条件", confirm.call_args.args[0].text())
+            self.assertIn("未选择", win.sidebar.nav_stop.toolTip())
+            start.assert_not_called()
+            win.chk_stop_enabled.setChecked(False)
+            win._start_engine()
+            start.assert_called_once()
+            self.assertEqual(win.sidebar.nav_stop.toolTip(), "")
+
+    def test_start_rejects_template_larger_than_roi(self):
+        task = {"name": "任务1", "image_path": "task.png", "search_region": [0, 0, 7, 10]}
+        with patch.object(self.win, "_collect_task_configs", return_value=[task]), \
+             patch("image_engine.load_template", return_value=SimpleNamespace(shape=(8, 8, 3))), \
+             patch("main_window.EngineThread.start") as start:
+            self.win._start_engine()
+            start.assert_not_called()
+        self.assertIn("范围过小", self.win._remote_status_cache["line1"])
+        self.assertIn("任务1", self.win.sidebar.status_line2.toolTip())
 
     def test_hotkey_capture_dialog_captures_tab_and_space(self):
         from PyQt6.QtCore import Qt
@@ -262,7 +352,7 @@ class UIEdgeCasesTests(unittest.TestCase):
         self.assertFalse(self.win.chk_stop_cond1.isChecked())
         self.assertIn(card2, self.win._task_cards)
 
-    def test_start_engine_deduplicates_template_validation_and_dying_syncs_remote_cache(self):
+    def test_start_engine_reuses_validated_templates_for_entire_run(self):
         from PyQt6.QtGui import QImage
         import image_engine
         import main_window
@@ -285,11 +375,21 @@ class UIEdgeCasesTests(unittest.TestCase):
         with patch.object(image_engine, "load_template", wraps=image_engine.load_template) as spy_load, \
              patch.object(main_window.EngineThread, "start"):
             self.win._start_engine()
-        # 两个任务与停止条件三共用同一路径，启动前主线程预检仅需解码 1 次
+            # 即使文件在预检后发生变化，这一轮仍应使用已验证的同一份图像。
+            engine = self.win._engine
+            self.assertIsNotNone(engine._get_template(shared_img))
+            with patch.object(image_engine, "take_screenshot", return_value=engine._get_template(shared_img)), \
+                 patch.object(image_engine, "find_template", return_value=(0, 0, 8, 8)) as match, \
+                 patch.object(engine, "_click_task") as click:
+                engine.run()
+            match.assert_called_once()
+            self.assertIs(match.call_args.args[0], match.call_args.args[1])
+            click.assert_not_called()
+            self.assertTrue(self.win._stop_by_condition)
+            self.assertEqual(engine._template_cache, {})
         self.assertEqual(spy_load.call_count, 1)
-        self.win._stop_engine()
 
-        # _engine_dying 状态下拒绝启动与最终退出均须同步远程状态缓存
+    def test_dying_engine_syncs_remote_cache(self):
         dying_eng = SimpleNamespace(final_stats_delta={}, final_partial_clicks=None)
         self.win._engine = dying_eng
         self.win._engine_dying = True
@@ -404,7 +504,8 @@ class UIEdgeCasesTests(unittest.TestCase):
         from main_window import MainWindow
         tasks = [{"name": n} for n in ("领取(2)", "领取(2)", "领取(3)", "", "任务4")]
         sc = {"enabled": True, "task_exec_count": {"enabled": True, "task_name": "领取(3)", "count": 2}}
-        with patch("main_window.load_config", return_value={"tasks": tasks, "settings": {"stop_conditions": sc}}):
+        data = {"tasks": tasks, "settings": {"stop_conditions": sc}}
+        with patch("main_window.load_config_status", return_value=(data, None, False)):
             win = MainWindow()
             self.addCleanup(win.close)
             self.assertEqual([c.name_edit.text() for c in win._task_cards],
@@ -414,8 +515,10 @@ class UIEdgeCasesTests(unittest.TestCase):
             self.assertFalse(win._task_cards[0].btn_up.isEnabled())
             self.assertFalse(win._task_cards[-1].btn_down.isEnabled())
             self.assertEqual(tasks[1]["name"], "领取(2)")
-        for data in ({"tasks": {}}, {"tasks": [None, {"name": "有效"}]}, {"settings": []}):
-            with patch("main_window.load_config", return_value=data), patch("main_window.save_config") as save:
+        for data in ({"tasks": {}}, {"tasks": [None, {"name": "有效"}]}, {"settings": []},
+                     {"settings": {"stop_conditions": {"task_exec_count": 5}}}):
+            with patch("main_window.load_config_status", return_value=(data, None, False)), \
+                 patch("main_window.save_config") as save:
                 win = MainWindow()
                 self.assertTrue(win._config_save_blocked)
                 self.assertTrue(win._startup_config_warning)
