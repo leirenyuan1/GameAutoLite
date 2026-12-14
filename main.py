@@ -7,9 +7,6 @@ import logging
 import os
 import sys
 
-from PyQt6.QtGui import QFont, QIcon
-from PyQt6.QtWidgets import QApplication
-
 logger = logging.getLogger(__name__)
 
 # 单实例互斥体句柄（模块级保持引用防 GC, 关闭句柄即失去锁）
@@ -63,6 +60,10 @@ def main():
                     script = '"' + os.path.abspath(sys.argv[0]) + '"'
                     params = script + " --admin"
                 shell32 = ctypes.windll.shell32
+                shell32.ShellExecuteW.argtypes = [
+                    ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_wchar_p,
+                    ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_int,
+                ]
                 shell32.ShellExecuteW.restype = ctypes.c_void_p
                 h = shell32.ShellExecuteW(
                     None, "runas", sys.executable, params, None, 1
@@ -81,9 +82,11 @@ def main():
         )
         sys.exit(0)
 
-    # 固定额外缩放倍率为 1，防止与系统 DPI 叠乘；高分屏坐标由各组件的 devicePixelRatioF()
-    # 与 mss / win32api 物理像素坐标系按需换算对齐。
+    # 固定额外缩放倍率为 1，防止与系统 DPI 叠乘；必须在导入并初始化 Qt 前设置。
     os.environ["QT_SCALE_FACTOR"] = "1"
+
+    from PyQt6.QtGui import QFont, QIcon
+    from PyQt6.QtWidgets import QApplication
 
     app = QApplication(sys.argv)
     app.setFont(QFont("Microsoft YaHei", 10))

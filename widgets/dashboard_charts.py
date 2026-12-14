@@ -416,6 +416,11 @@ class ClickScatterDialog(QDialog):
         super().closeEvent(event)
 
 
+def has_task_activity(stats: object) -> bool:
+    """明细包括只发生过部分点击、尚无完整触发的任务。"""
+    return isinstance(stats, dict) and (stats.get("matches", 0) > 0 or stats.get("clicks", 0) > 0)
+
+
 class FullTaskStatsDialog(QDialog):
     """全量任务统计明细，按全局名次搜索并支持四维排序。"""
 
@@ -479,11 +484,9 @@ class FullTaskStatsDialog(QDialog):
         mode, task_stats, tot_m, denom_clicks = self._dashboard.get_full_stats_snapshot()
         rows = []
         for name, stats in task_stats.items():
-            if not isinstance(stats, dict):
+            if not has_task_activity(stats):
                 continue
             matches, clicks = stats.get("matches", 0), stats.get("clicks", 0)
-            if matches <= 0 and clicks <= 0:
-                continue
             avg = stats.get("total_score", 0.0) / float(matches) if matches > 0 else 0.0
             ratio = clicks / float(matches) if matches > 0 else 0.0
             total_score = stats.get("total_score", 0.0)

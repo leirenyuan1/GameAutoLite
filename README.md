@@ -177,7 +177,7 @@ python main.py
 
 首次启动默认请求 UAC 提权以兼容需要管理员权限的游戏窗口；已提权环境下可使用 `python main.py --admin` 直接运行。单实例互斥体在提权阶段之后创建，避免重复启动时配置与热键冲突。
 
-运行 Python 离屏回归测试（7 个测试模块，55 项用例，使用 `QT_QPA_PLATFORM=offscreen`、临时目录与热键桩）：
+运行 Python 离屏回归测试（7 个测试模块，105 项用例，使用 `QT_QPA_PLATFORM=offscreen`、临时目录与热键桩）：
 
 ~~~~powershell
 python -B -m unittest discover -s tests -v
@@ -208,7 +208,7 @@ $pythonDir = Split-Path -Parent $python
 $originalPath = $env:PATH
 try {
     $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot;$pythonDir;$(Join-Path $pythonDir 'Scripts');$PWD"
-    & $python -m PyInstaller --noconfirm --windowed --icon=icon.ico --name=GameAutoLite --add-data "icon.ico;." main.py
+    & $python -m PyInstaller --noconfirm --clean --windowed --icon=icon.ico --name=GameAutoLite --add-data "icon.ico;." main.py
 } finally {
     $env:PATH = $originalPath
 }

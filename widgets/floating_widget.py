@@ -5,6 +5,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import ctypes
+from ctypes import wintypes
+import logging
 import sys
 
 from PyQt6.QtCore import Qt, QRect, QPropertyAnimation
@@ -24,6 +26,9 @@ if TYPE_CHECKING:
     from main_window import MainWindow
 
 
+logger = logging.getLogger(__name__)
+
+
 class FloatingWidget(QWidget):
     """悬浮状态卡片，支持最小化时显示和始终显示两种模式。"""
 
@@ -32,8 +37,12 @@ class FloatingWidget(QWidget):
         self._main_win = main_window
         self._drag_pos = None
         self._last_pos = None
-        self._fade_anim = None
-        self._interactive = True  # 是否可交互
+        self._fading_out = False
+        self._fade_anim = QPropertyAnimation(self, b"windowOpacity", self)
+        self._fade_anim.setDuration(200)
+        self._fade_anim.finished.connect(self._on_fade_hide_finished)
+        self._interactive: bool | None = True  # 回滚失败时为 None，下一次同步重新设置
+        self._sidebar_toggle_enabled = True
         self._engine_running = False  # 引擎运行状态（由 sync_from_sidebar 同步）
         self._setup_ui()
 
@@ -136,6 +145,8 @@ class FloatingWidget(QWidget):
         self._engine_running = sb.is_running()
         self.btn_toggle.setText(sb.btn_toggle.text())
         self.btn_toggle.setIcon(sb.btn_toggle.icon())
+        self._sidebar_toggle_enabled = sb.btn_toggle.isEnabled()
+        self.btn_toggle.setEnabled(bool(self._interactive and self._sidebar_toggle_enabled))
         self._sync_button_style()
 
     def _sync_button_style(self):
@@ -146,7 +157,7 @@ class FloatingWidget(QWidget):
                     background: {CLR_BTN_DANGER}; color: #fff; border: none;
                     border-radius: 8px; font-size: 13px; font-weight: bold;
                 }}
-                QPushButton:hover {{ background: #E53935; }}
+                QPushButton:hover {{ background: #F44336; }}
             """)
         else:
             self.btn_toggle.setStyleSheet(f"""
@@ -157,47 +168,87 @@ class FloatingWidget(QWidget):
                 QPushButton:hover {{ background: #66BB6A; }}
             """)
 
-    def set_interactive(self, enabled: bool) -> None:
-        """设置是否可交互（Windows 下使用 WS_EX_TRANSPARENT 实现真正的鼠标穿透）"""
+    def set_interactive(self, enabled: bool) -> bool:
+        """原生设置成功后再同步按钮和缓存，失败时允许下一次同步重试。"""
+        if sys.platform == "win32" and QApplication.platformName() != "offscreen":
+            try:
+                self._set_win32_interactive(enabled)
+            except Exception:
+                logger.exception("设置悬浮窗交互失败 (enabled=%s)", enabled)
+                return False
         if enabled:
             self.setCursor(Qt.CursorShape.ArrowCursor)
-            self.btn_toggle.setEnabled(True)
         else:
-            self.btn_toggle.setEnabled(False)
-
-        if sys.platform == "win32":
-            hwnd = int(self.winId())
-            GWL_EXSTYLE = -20
-            WS_EX_TRANSPARENT = 0x00000020
-            WS_EX_LAYERED = 0x00080000
-            SWP_FRAMECHANGED = 0x0020
-            SWP_NOACTIVATE = 0x0010
-            SWP_NOMOVE = 0x0002
-            SWP_NOSIZE = 0x0001
-            SWP_NOZORDER = 0x0004
-            HWND_TOPMOST = -1
-
-            style = ctypes.windll.user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
-            if enabled:
-                style &= ~WS_EX_TRANSPARENT
-            else:
-                style |= WS_EX_TRANSPARENT | WS_EX_LAYERED
-
-            ctypes.windll.user32.SetWindowLongW(hwnd, GWL_EXSTYLE, style)
-            ctypes.windll.user32.SetWindowPos(
-                hwnd, HWND_TOPMOST, 0, 0, 0, 0,
-                SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER
-            )
+            self._drag_pos = None
         self._interactive = enabled
+        self.btn_toggle.setEnabled(enabled and self._sidebar_toggle_enabled)
+        return True
+
+    def _set_win32_interactive(self, enabled: bool) -> None:
+        hwnd = wintypes.HWND(int(self.winId()))
+        GWL_EXSTYLE = -20
+        WS_EX_TRANSPARENT = 0x00000020
+        WS_EX_LAYERED = 0x00080000
+        SWP_FRAMECHANGED = 0x0020
+        SWP_NOACTIVATE = 0x0010
+        SWP_NOMOVE = 0x0002
+        SWP_NOSIZE = 0x0001
+        SWP_NOZORDER = 0x0004
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        get_wl = user32.GetWindowLongW
+        get_wl.argtypes = [wintypes.HWND, ctypes.c_int]
+        get_wl.restype = ctypes.c_long
+        set_wl = user32.SetWindowLongW
+        set_wl.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_long]
+        set_wl.restype = ctypes.c_long
+        set_pos = user32.SetWindowPos
+        set_pos.argtypes = [
+            wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
+            ctypes.c_int, ctypes.c_int, wintypes.UINT,
+        ]
+        set_pos.restype = wintypes.BOOL
+
+        # Get/SetWindowLongW 的返回值 0 也可能是合法样式，需结合错误码判断。
+        def write_style(style):
+            ctypes.set_last_error(0)
+            if not set_wl(hwnd, GWL_EXSTYLE, style) and (err := ctypes.get_last_error()):
+                raise ctypes.WinError(err)
+
+        def refresh():
+            flags = SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER
+            if not set_pos(hwnd, None, 0, 0, 0, 0, flags):
+                raise ctypes.WinError(ctypes.get_last_error())
+
+        ctypes.set_last_error(0)
+        old_style = get_wl(hwnd, GWL_EXSTYLE)
+        if not old_style and (err := ctypes.get_last_error()):
+            raise ctypes.WinError(err)
+        if enabled:
+            new_style = old_style & ~WS_EX_TRANSPARENT
+        else:
+            new_style = old_style | WS_EX_TRANSPARENT | WS_EX_LAYERED
+        write_style(new_style)
+        try:
+            refresh()
+        except Exception:
+            try:
+                write_style(old_style)
+                refresh()
+            except Exception:
+                self._interactive = None
+                self.btn_toggle.setEnabled(False)
+                logger.exception("回滚悬浮窗样式失败，交互状态待重新同步")
+            raise
 
     def _stop_running_anim(self):
         """停止正在运行的淡入/淡出动画，避免冲突"""
+        self._fading_out = False
         try:
             if self._fade_anim and self._fade_anim.state() == QPropertyAnimation.State.Running:
                 self._fade_anim.stop()
         except RuntimeError:
-            # Qt 动画对象已被删除，清除引用
-            self._fade_anim = None
+            pass
 
     def fade_show(self, screen_geo, target_opacity=1.0):
         """淡入显示，定位到记忆位置或默认右下角"""
@@ -205,7 +256,7 @@ class FloatingWidget(QWidget):
 
         self.adjustSize()
 
-        if self._last_pos:
+        if self._last_pos is not None:
             widget_rect = QRect(self._last_pos, self.size())
             in_any_screen = screen_geo.contains(widget_rect) or any(
                 s.availableGeometry().contains(widget_rect)
@@ -220,26 +271,25 @@ class FloatingWidget(QWidget):
 
         self.setWindowOpacity(0.0)
         self.show()
-        anim = QPropertyAnimation(self, b"windowOpacity", self)
-        anim.setDuration(200)
-        anim.setStartValue(0.0)
-        anim.setEndValue(target_opacity)
-        anim.start(QPropertyAnimation.DeletionPolicy.DeleteWhenStopped)
-        self._fade_anim = anim
+        self._fade_anim.setStartValue(0.0)
+        self._fade_anim.setEndValue(target_opacity)
+        self._fade_anim.start()
+
+    def _on_fade_hide_finished(self):
+        if self._fading_out:
+            self._fading_out = False
+            self.hide()
 
     def fade_hide(self):
         """淡出隐藏"""
         if not self.isVisible():
             return
         self._stop_running_anim()
+        self._fading_out = True
 
-        anim = QPropertyAnimation(self, b"windowOpacity", self)
-        anim.setDuration(200)
-        anim.setStartValue(self.windowOpacity())
-        anim.setEndValue(0.0)
-        anim.finished.connect(self.hide)
-        anim.start(QPropertyAnimation.DeletionPolicy.DeleteWhenStopped)
-        self._fade_anim = anim
+        self._fade_anim.setStartValue(self.windowOpacity())
+        self._fade_anim.setEndValue(0.0)
+        self._fade_anim.start()
 
     def _move_to_default(self, screen_geo):
         """移动到屏幕右下角，确保不超出边界"""
@@ -255,14 +305,15 @@ class FloatingWidget(QWidget):
             event.accept()
 
     def mouseMoveEvent(self, event):
-        if self._drag_pos and event.buttons() & Qt.MouseButton.LeftButton:
+        if self._drag_pos is not None and event.buttons() & Qt.MouseButton.LeftButton:
             self.move(event.globalPosition().toPoint() - self._drag_pos)
             event.accept()
 
     def mouseReleaseEvent(self, event):
-        if self._drag_pos:
+        if self._drag_pos is not None and event.button() == Qt.MouseButton.LeftButton:
             self._drag_pos = None
             self._last_pos = self.pos()
+            event.accept()
 
     def _restore_main_window(self) -> None:
         """恢复主窗口显示（保留最小化前的最大化状态并置前激活）."""

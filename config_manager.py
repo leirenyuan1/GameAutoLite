@@ -13,6 +13,7 @@ import shutil
 import sys
 import threading
 import time
+from contextlib import contextmanager
 
 logger = logging.getLogger(__name__)
 
@@ -27,8 +28,8 @@ _ATOMIC_REPLACE_LOCK = threading.Lock()
 
 
 def _make_unique_tmp_path(abs_path: str) -> str:
-    """在同一目录下生成带进程、线程与随机后缀的临时文件路径，避免并发写冲突."""
-    return f"{abs_path}.{os.getpid()}_{threading.get_ident()}_{secrets.token_hex(4)}.tmp"
+    """同目录短随机名，避免在过长的目标文件名后继续追加后缀。"""
+    return os.path.join(os.path.dirname(abs_path), f".gal-{secrets.token_hex(8)}.tmp")
 
 
 def _replace_file_atomic(tmp_path: str, dest_path: str) -> None:
@@ -45,22 +46,39 @@ def _replace_file_atomic(tmp_path: str, dest_path: str) -> None:
                 time.sleep(delays[attempt])
 
 
-def _write_bytes_atomic(dest_path: str, data: bytes) -> None:
-    """以唯一临时文件 + os.replace 原子写入二进制文件，防止写入中断残留坏图或并发冲突."""
+@contextmanager
+def _atomic_output(dest_path: str, *, binary: bool = False, replace: bool = True):
+    """独占创建临时文件，写完再发布。归档新图时禁止覆盖并发创建的同名文件。"""
     abs_path = os.path.abspath(dest_path)
-    os.makedirs(os.path.dirname(abs_path) or ".", exist_ok=True)
+    os.makedirs(os.path.dirname(abs_path), exist_ok=True)
     tmp_path = _make_unique_tmp_path(abs_path)
+    stream = open(tmp_path, "xb" if binary else "x", encoding=None if binary else "utf-8")
+    cleanup = True
     try:
-        with open(tmp_path, "wb") as out_f:
-            out_f.write(data)
-        _replace_file_atomic(tmp_path, abs_path)
-    except Exception:
+        with stream:
+            yield stream
+        if replace:
+            _replace_file_atomic(tmp_path, abs_path)
+            cleanup = False
+        elif os.name == "nt":
+            os.rename(tmp_path, abs_path)  # Windows 目标已存在时拒绝覆盖
+            cleanup = False
+        else:
+            os.link(tmp_path, abs_path)  # POSIX rename 会覆盖旧文件
+    finally:
         try:
-            if os.path.exists(tmp_path):
+            if cleanup:
                 os.remove(tmp_path)
-        except Exception:
+        except FileNotFoundError:
             pass
-        raise
+        except OSError as exc:
+            logger.warning(f"清理临时文件失败 ({tmp_path}): {exc}")
+
+
+def _write_bytes_atomic(dest_path: str, data: bytes, *, replace: bool = True) -> None:
+    """原子写入二进制文件，避免写入中断留下坏图。"""
+    with _atomic_output(dest_path, binary=True, replace=replace) as out_f:
+        out_f.write(data)
 
 
 def _build_hashed_filename(
@@ -82,27 +100,49 @@ def _build_hashed_filename(
     return f"{clean_stem}_{hash8}{ext}"
 
 
+def store_image_bytes(
+    raw_filename: str,
+    img_bytes: bytes,
+    default_stem: str = "task_img",
+    target_dir: str | None = None,
+) -> str:
+    """只复用内容相同的文件。目录或不同内容占位时，在哈希前加编号另存。"""
+    if not img_bytes:
+        raise ValueError("图片内容为空。")
+    filename = _build_hashed_filename(raw_filename, img_bytes, default_stem)
+    stem, ext = os.path.splitext(filename)
+    prefix, hash8 = stem.rsplit("_", 1)
+    index = 1
+    while True:
+        path = os.path.join(target_dir or SCREENSHOTS_DIR, filename)
+        if not os.path.lexists(path):
+            try:
+                _write_bytes_atomic(path, img_bytes, replace=False)
+                return path
+            except FileExistsError:
+                if not os.path.lexists(path):
+                    raise
+        if os.path.isfile(path):
+            with open(path, "rb") as existing:
+                if existing.read(len(img_bytes) + 1) == img_bytes:
+                    return path
+        index += 1
+        suffix = f"_{index}"
+        filename = f"{prefix[:80 - len(suffix)]}{suffix}_{hash8}{ext}"
+
+
 def archive_local_image(
     src_path: str,
     default_stem: str = "upload_img",
     target_dir: str | None = None,
 ) -> str:
     """将用户上传的本地图片按内容哈希归档至 screenshots/，异常时回退原路径."""
-    if not isinstance(src_path, str) or not src_path.strip() or not os.path.exists(src_path):
+    if not isinstance(src_path, str) or not src_path.strip() or not os.path.isfile(src_path):
         return src_path
-    dest_dir = target_dir or SCREENSHOTS_DIR
     try:
         with open(src_path, "rb") as img_f:
             img_bytes = img_f.read()
-        target_filename = _build_hashed_filename(
-            os.path.basename(src_path), img_bytes, default_stem=default_stem
-        )
-        dest_path = os.path.join(dest_dir, target_filename)
-        if os.path.abspath(src_path) == os.path.abspath(dest_path):
-            return dest_path
-        if not os.path.exists(dest_path):
-            _write_bytes_atomic(dest_path, img_bytes)
-        return dest_path
+        return store_image_bytes(src_path, img_bytes, default_stem, target_dir)
     except Exception as e:
         logger.warning(f"归档本地图片失败，回退使用原路径 ({src_path}): {e}")
         return src_path
@@ -111,21 +151,12 @@ def archive_local_image(
 def save_config(settings: dict, tasks: list[dict]) -> bool:
     """将全局设置和任务列表写入 config.json（原子写入，防崩溃写坏文件），返回是否成功."""
     data = {"settings": settings, "tasks": tasks}
-    abs_cfg = os.path.abspath(CONFIG_FILE)
-    tmp_path = _make_unique_tmp_path(abs_cfg)
     try:
-        os.makedirs(os.path.dirname(abs_cfg) or ".", exist_ok=True)
-        with open(tmp_path, "w", encoding="utf-8") as f:
+        with _atomic_output(CONFIG_FILE) as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
-        _replace_file_atomic(tmp_path, abs_cfg)  # Windows 同卷下原子替换
         return True
     except Exception as e:
         logger.error(f"保存配置失败: {e}")
-        try:
-            if os.path.exists(tmp_path):
-                os.remove(tmp_path)
-        except Exception:
-            pass
         return False
 
 
@@ -209,7 +240,7 @@ def export_scheme(
     for task_data in task_cards_data:
         task_data = dict(task_data)  # 浅拷贝，不污染调用方传入的原始 dict
         img_path = task_data.pop("image_path", "")
-        if img_path and os.path.exists(img_path):
+        if isinstance(img_path, str) and img_path and os.path.isfile(img_path):
             task_data["image_filename"] = os.path.basename(img_path)
             try:
                 with open(img_path, "rb") as img_f:
@@ -229,7 +260,7 @@ def export_scheme(
         }
     export_obj["stop_conditions"] = sc
 
-    if stop_image_path and os.path.exists(stop_image_path):
+    if isinstance(stop_image_path, str) and stop_image_path and os.path.isfile(stop_image_path):
         export_obj["stop_image_filename"] = os.path.basename(stop_image_path)
         try:
             with open(stop_image_path, "rb") as img_f:
@@ -244,20 +275,8 @@ def export_scheme(
 
 def write_scheme_file(path: str, export_obj: dict) -> None:
     """将 export_obj 原子写入磁盘。自动创建目标目录（如不存在）."""
-    abs_path = os.path.abspath(path)
-    os.makedirs(os.path.dirname(abs_path) or ".", exist_ok=True)
-    tmp_path = abs_path + ".tmp"
-    try:
-        with open(tmp_path, "w", encoding="utf-8") as f:
-            json.dump(export_obj, f, ensure_ascii=False, indent=2)
-        os.replace(tmp_path, abs_path)
-    except Exception:
-        try:
-            if os.path.exists(tmp_path):
-                os.remove(tmp_path)
-        except Exception:
-            pass
-        raise
+    with _atomic_output(path) as f:
+        json.dump(export_obj, f, ensure_ascii=False, indent=2)
 
 
 def parse_scheme_file(path: str) -> tuple[list[dict], dict | None, str, str]:
@@ -270,7 +289,11 @@ def parse_scheme_file(path: str) -> tuple[list[dict], dict | None, str, str]:
         data = json.load(f)
 
     if isinstance(data, dict):
+        if data.get("format") == "GameAutoLite browser demo":
+            raise ValueError("该文件是网页体验版的演示备份，与桌面端 .galt 方案文件不互通。")
         tasks_data = data.get("tasks", [])
+        if not isinstance(tasks_data, list):
+            raise ValueError("方案文件格式无效：tasks 字段不是列表。")
         stop_image_filename = data.get("stop_image_filename", "")
         stop_image_data = data.get("stop_image_data", "")
         stop_conditions = data.get("stop_conditions")
@@ -308,26 +331,19 @@ def restore_task_image(item: dict) -> dict:
 
     if img_data:
         try:
-            img_bytes = base64.b64decode(img_data)
-            target_filename = _build_hashed_filename(
-                img_filename, img_bytes, default_stem="task_img"
-            )
-            restored_path = os.path.join(SCREENSHOTS_DIR, target_filename)
-            if not os.path.exists(restored_path):
-                _write_bytes_atomic(restored_path, img_bytes)
-            item["image_path"] = restored_path
+            item["image_path"] = store_image_bytes(img_filename, base64.b64decode(img_data))
             return item
         except Exception as e:
             logger.error(f"从方案还原图片失败: {e}")
 
     # 若无 base64 或解析失败，回退尝试原本地路径
-    if img_path and os.path.exists(img_path):
+    if img_path and os.path.isfile(img_path):
         return item
 
     # 最后尝试同名文件兜底
     if img_filename:
         restored_path = os.path.join(SCREENSHOTS_DIR, os.path.basename(img_filename))
-        if os.path.exists(restored_path):
+        if os.path.isfile(restored_path):
             item["image_path"] = restored_path
             return item
 
@@ -351,24 +367,17 @@ def restore_stop_image(
 
     if stop_image_data:
         try:
-            img_bytes = base64.b64decode(stop_image_data)
-            target_filename = _build_hashed_filename(
-                stop_image_filename, img_bytes, default_stem="stop_capture"
-            )
-            restored_path = os.path.join(SCREENSHOTS_DIR, target_filename)
-            if not os.path.exists(restored_path):
-                _write_bytes_atomic(restored_path, img_bytes)
-            return restored_path
+            return store_image_bytes(stop_image_filename, base64.b64decode(stop_image_data), "stop_capture")
         except Exception as e:
             logger.error(f"从方案还原停止条件图片失败: {e}")
 
     if stop_image_filename:
         restored_path = os.path.join(SCREENSHOTS_DIR, os.path.basename(stop_image_filename))
-        if os.path.exists(restored_path):
+        if os.path.isfile(restored_path):
             return restored_path
 
     # 导入文件无图或还原失败 → 沿用当前有效图片
-    if current_stop_image_path and os.path.exists(current_stop_image_path):
+    if current_stop_image_path and os.path.isfile(current_stop_image_path):
         return current_stop_image_path
 
     return None

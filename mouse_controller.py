@@ -263,7 +263,7 @@ def click_in_region(
         return clicks
 
     # 第三步: 真实按压点击
-    if not _real_click(click_speed):
+    if (stop_event is not None and stop_event.is_set()) or not _real_click(click_speed):
         return clicks
     norm_x = (tx - x) / max(1, w)
     norm_y = (ty - y) / max(1, h)
@@ -289,6 +289,8 @@ def click_in_regions(
     valid_regions = []
     for r in regions:
         if isinstance(r, (list, tuple)) and len(r) == 4:
+            if any(isinstance(v, bool) for v in r):
+                continue
             try:
                 rx, ry, rw, rh = int(r[0]), int(r[1]), int(r[2]), int(r[3])
                 if rw > 0 and rh > 0:
@@ -340,7 +342,7 @@ def click_in_region_multi(
     ty = random.randint(y, y + max(0, h - 1))
     if not _bezier_move(tx, ty, move_speed, stop_event=stop_event):
         return clicks
-    if not _real_click(click_speed):
+    if (stop_event is not None and stop_event.is_set()) or not _real_click(click_speed):
         return clicks
     norm_x = (tx - x) / max(1, w)
     norm_y = (ty - y) / max(1, h)
@@ -367,7 +369,7 @@ def click_in_region_multi(
 
         if not _micro_move(tx, ty, move_speed, stop_event=stop_event):
             return clicks
-        if not _real_click(click_speed):
+        if (stop_event is not None and stop_event.is_set()) or not _real_click(click_speed):
             return clicks
         norm_x = (tx - x) / max(1, w)
         norm_y = (ty - y) / max(1, h)

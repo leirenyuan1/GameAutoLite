@@ -1,7 +1,6 @@
 # Python
 __pycache__/
 *.py[cod]
-*.pyo
 *.egg-info/
 dist/
 build/
@@ -9,6 +8,8 @@ build/
 
 # 运行时生成
 config.json
+config.json.corrupt.*.bak
+*.tmp
 screenshots/
 tests/phase4-results/
 

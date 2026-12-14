@@ -44,28 +44,23 @@ class TaskListPage(QWidget):
         toolbar_layout.addWidget(title)
         toolbar_layout.addStretch(1)
 
-        self.btn_import = IconButton("folder", CLR_TEXT_MAIN, CLR_BTN_PRIMARY, ICON_BTN)
-        self.btn_import.setText("导入方案")
-        self.btn_import.setStyleSheet(f"""
+        toolbar_btn_qss = f"""
             QPushButton {{
                 background: {CLR_CARD_BG}; border: 1px solid {CLR_CARD_BORDER};
                 border-radius: 6px; padding: 4px 10px; font-size: 12px;
                 color: {CLR_TEXT_MAIN};
             }}
             QPushButton:hover {{ border-color: {CLR_BTN_PRIMARY}; color: {CLR_BTN_PRIMARY}; }}
-        """)
+            QPushButton:disabled {{ background: #F0F4F8; color: {CLR_TEXT_SUB}; border-color: {CLR_CARD_BORDER}; }}
+        """
+        self.btn_import = IconButton("folder", CLR_TEXT_MAIN, CLR_BTN_PRIMARY, ICON_BTN)
+        self.btn_import.setText("导入方案")
+        self.btn_import.setStyleSheet(toolbar_btn_qss)
         self.btn_import.clicked.connect(self._main_win._on_import)
 
         self.btn_export = IconButton("save", CLR_TEXT_MAIN, CLR_BTN_PRIMARY, ICON_BTN)
         self.btn_export.setText("导出方案")
-        self.btn_export.setStyleSheet(f"""
-            QPushButton {{
-                background: {CLR_CARD_BG}; border: 1px solid {CLR_CARD_BORDER};
-                border-radius: 6px; padding: 4px 10px; font-size: 12px;
-                color: {CLR_TEXT_MAIN};
-            }}
-            QPushButton:hover {{ border-color: {CLR_BTN_PRIMARY}; color: {CLR_BTN_PRIMARY}; }}
-        """)
+        self.btn_export.setStyleSheet(toolbar_btn_qss)
         self.btn_export.clicked.connect(self._main_win._on_export)
 
         toolbar_layout.addWidget(self.btn_import)
@@ -104,6 +99,11 @@ class TaskListPage(QWidget):
             QPushButton:hover {{
                 border-color: {CLR_BTN_PRIMARY};
                 color: {CLR_BTN_PRIMARY};
+            }}
+            QPushButton:disabled {{
+                background: transparent;
+                border-color: {CLR_CARD_BORDER};
+                color: #B0C4D4;
             }}
         """)
         self.btn_add.clicked.connect(lambda: self._main_win._add_task())

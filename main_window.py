@@ -2,7 +2,7 @@
 主窗口 (main_window.py)
 """
 
-import copy
+from collections import Counter
 import logging
 import math
 import os
@@ -21,7 +21,10 @@ from PyQt6.QtWidgets import (
     QGraphicsOpacityEffect, QSizeGrip, QToolTip,
 )
 
-from styles.colors import *           # noqa: F403
+from styles.colors import (
+    CLR_BTN_DANGER, CLR_BTN_SUCCESS, CLR_CONTENT_BG,
+    CLR_STATUS_ERR, CLR_STATUS_WARN, CLR_TEXT_SUB,
+)
 from styles.qss import get_global_qss
 from styles.icons import set_label_icon, ICON_STATUS
 from engine import EngineThread
@@ -40,6 +43,7 @@ from widgets.task_card import CollapsibleTaskCard
 from pages.task_list_page import TaskListPage
 from pages.stop_conditions_page import StopConditionsPage
 from pages.settings_page import SettingsPage
+from pages.utils import assign_task_names, deduplicate_task_name
 from pages import scheme_io
 
 logger = logging.getLogger(__name__)
@@ -56,8 +60,10 @@ class MainWindow(QMainWindow):
         self._task_cards: list[CollapsibleTaskCard] = []
         self._engine: EngineThread | None = None
         self._hotkey_mgr = HotkeyManager(parent=self)
-        # L60 已完全删除 — 不注册热键，等 _load_config 后注册
         self._auto_minimized = False
+        self._starting = False
+        self._editing_scheme = False
+        self._close_pending = False
         self._stop_by_condition = False  # 条件停止标志
         self._manual_stop = False  # 手动停止标志
         self._engine_dying = False  # 旧引擎线程退出中标志（wait 超时兜底防御）
@@ -79,6 +85,7 @@ class MainWindow(QMainWindow):
             "icon2": {"key": "mouse", "color": CLR_TEXT_SUB}, "line2": "—",
             "icon3": {"key": "timer", "color": CLR_TEXT_SUB}, "line3": "—",
             "is_running": False,
+            "is_stopping": False,
             "stop_reason": "",
             "run_duration": "00:00:00",
             "total_matches": 0,
@@ -199,15 +206,24 @@ class MainWindow(QMainWindow):
     @staticmethod
     def _set_dwm_transitions_disabled(widget: QWidget, disabled: bool) -> None:
         """通过 Windows DWM API 启用/禁用窗口过渡动画，彻底消除 hide/minimize 时的渐隐残影."""
-        if sys.platform != "win32":
+        if sys.platform != "win32" or QApplication.platformName() == "offscreen":
             return
         try:
             import ctypes
+            from ctypes import wintypes
             hwnd = int(widget.winId())
             DWMWA_TRANSITIONS_FORCEDISABLED = 3
             val = ctypes.c_int(1 if disabled else 0)
-            ctypes.windll.dwmapi.DwmSetWindowAttribute(
-                hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, ctypes.byref(val), ctypes.sizeof(val)
+            dwm_set_attr = ctypes.windll.dwmapi.DwmSetWindowAttribute
+            dwm_set_attr.argtypes = [
+                wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD,
+            ]
+            dwm_set_attr.restype = ctypes.c_long
+            dwm_set_attr(
+                wintypes.HWND(hwnd),
+                DWMWA_TRANSITIONS_FORCEDISABLED,
+                ctypes.byref(val),
+                ctypes.sizeof(val),
             )
         except Exception:
             pass
@@ -215,7 +231,7 @@ class MainWindow(QMainWindow):
     @staticmethod
     def _flush_dwm() -> None:
         """等待 Windows DWM 完成当前桌面合成帧刷新（约 7~16ms），确保窗口像素已从屏幕彻底抹除."""
-        if sys.platform != "win32":
+        if sys.platform != "win32" or QApplication.platformName() == "offscreen":
             return
         try:
             import ctypes
@@ -333,9 +349,46 @@ class MainWindow(QMainWindow):
                     dlg.show()
                     dlg.raise_()
 
-    def _refresh_stop_task_combo(self) -> None:
-        names = [c.name_edit.text().strip() for c in self._task_cards if c.name_edit.text().strip()]
-        self._stop_conditions_page.refresh_task_combo(names)
+    def _refresh_stop_task_combo(self, target: str | None = None) -> None:
+        # 未通过校验的编辑不能改变停止条件指向的任务。
+        names = [c._last_valid_name or c.name_edit.text().strip() for c in self._task_cards]
+        self._stop_conditions_page.refresh_task_combo(names, target)
+
+    def _validate_task_names(self) -> bool:
+        """一次校验整组任务，重名时只标红，全部通过后再迁移统计和停止条件。"""
+        names = [c.name_edit.text().strip() for c in self._task_cards]
+        counts = Counter(names)
+        next_index = len(names) + 1
+        valid = True
+        for i, card in enumerate(self._task_cards):
+            if not names[i]:
+                while f"任务{next_index}" in counts:
+                    next_index += 1
+                names[i] = f"任务{next_index}"
+                counts[names[i]] = 1
+                card.name_edit.setText(names[i])
+            duplicate = counts[names[i]] > 1
+            if duplicate != card._name_has_error:
+                card._name_has_error = duplicate
+                if duplicate:
+                    card._set_name_error_style()
+                else:
+                    card._set_name_normal_style()
+            if duplicate:
+                valid = False
+        if not valid:
+            return False
+
+        renames = {}
+        for card, name in zip(self._task_cards, names):
+            if card._last_valid_name and card._last_valid_name != name:
+                renames[card._last_valid_name] = name
+            card._last_valid_name = name
+        if renames:
+            target = self.combo_stop_task.currentText()
+            self._dashboard_page.on_tasks_renamed(renames)
+            self._refresh_stop_task_combo(renames.get(target, target))
+        return True
 
     def _collect_stop_conditions(self) -> dict:
         return self._stop_conditions_page.collect_stop_conditions()
@@ -400,21 +453,7 @@ class MainWindow(QMainWindow):
         self._stop_by_condition = True
         self._last_condition_stop_mono = time.monotonic()
 
-        if self._engine:
-            old_engine = self._engine
-            self._disconnect_engine_signals(old_engine)
-            old_engine.stop()
-            if old_engine.isRunning() and not old_engine.wait(3000):
-                logger.error("引擎线程未在 3 秒内退出，进入等待退出状态")
-                self._engine_dying = True
-                old_engine.finished.connect(
-                    lambda eng=old_engine: self._on_dying_engine_finished(eng)
-                )
-                if not old_engine.isRunning():
-                    self._on_dying_engine_finished(old_engine)
-            else:
-                self._finalize_stopped_engine(old_engine)
-
+        self._request_engine_stop()
         self._apply_condition_stop_ui(reason, struct_payload=struct_payload)
 
     def _set_sidebar_icon(self, idx: int, key: str, color: str | None = None) -> None:
@@ -514,13 +553,9 @@ class MainWindow(QMainWindow):
             w.setToolTip(reason)
 
         self._restore_window_if_auto_minimized()
-        if self._floating_widget and self._floating_widget.isVisible():
-            self._floating_widget.sync_from_sidebar(self.sidebar)
         self._stop_reason = reason
-        if hasattr(self, "_dashboard_page"):
-            self._dashboard_page.on_engine_stopped()
-        self._update_remote_status_cache()
-        self._set_engine_controls_locked(False)
+        self._dashboard_page.on_engine_stopped()
+        self._sync_stop_controls()
 
     def _update_remote_status_cache(self) -> None:
         """更新远程监控状态缓存（线程安全） (BUG-06)"""
@@ -539,6 +574,7 @@ class MainWindow(QMainWindow):
                 "icon3": self._status_icons["icon3"],
                 "line3": sb.status_line3.text(),
                 "is_running": sb.is_running(),
+                "is_stopping": self._engine_dying,
                 "stop_reason": self._stop_reason,
                 "run_duration": dur_str,
                 "total_matches": matches_cnt,
@@ -630,7 +666,8 @@ class MainWindow(QMainWindow):
                 isinstance(pos_data, (list, tuple))
                 and len(pos_data) == 2
                 and all(
-                    isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+                    isinstance(v, (int, float)) and not isinstance(v, bool)
+                    and -2147483648 <= v <= 2147483647 and math.isfinite(v)
                     for v in pos_data
                 )
             ):
@@ -643,11 +680,14 @@ class MainWindow(QMainWindow):
         self._preview_timer.stop()
 
         fw = self._ensure_floating_widget()
+        fw._stop_running_anim()
 
         # 应用当前透明度和交互状态
         opacity = self.slider_opacity.value() / 100.0
         fw.setWindowOpacity(opacity)
-        fw.set_interactive(not self.chk_floating_disabled.isChecked())
+        interactive = not self.chk_floating_disabled.isChecked()
+        if fw._interactive != interactive:
+            fw.set_interactive(interactive)
 
         # 同步状态
         fw.sync_from_sidebar(self.sidebar)
@@ -697,6 +737,8 @@ class MainWindow(QMainWindow):
     def _sync_and_show_floating(self):
         """同步当前状态到悬浮窗并显示"""
         fw = self._ensure_floating_widget()
+        if getattr(fw, "_fading_out", False):
+            fw._stop_running_anim()
 
         # 应用透明度设置（从 UI 控件读取当前值，而不是 _global_settings）
         opacity = self.slider_opacity.value() / 100.0
@@ -732,12 +774,16 @@ class MainWindow(QMainWindow):
     # ---- 快捷键管理 ----
 
     def _restore_hotkeys(self) -> None:
-        """安全恢复全局热键."""
+        """热键注册失败时保留用户设置，在设置页标明不可用的按键。"""
         self._hotkey_mgr.unregister_all()
-        if self._global_settings.get("hotkeys_enabled", True):
-            enabled = [h for h in self._global_settings.get("hotkeys", []) if h.get("enabled", True)]
-            if enabled:
-                self._hotkey_mgr.register_all(self, "_toggle_engine", enabled)
+        if self._close_pending or self._is_selecting or self._settings_page._recording_hotkey:
+            return
+        checkbox = self._settings_page.chk_hotkeys_enabled
+        enabled = [h for h in self._settings_page._hotkeys if h["enabled"]] if checkbox.isChecked() else []
+        registered = self._hotkey_mgr.register_all(self, "_toggle_engine", enabled) if enabled else []
+        failed = [item["key"].upper() for item in enabled if item["key"] not in registered]
+        checkbox.setText("启用快捷键启停" + (f"（{len(failed)} 个未生效）" if failed else ""))
+        checkbox.setToolTip("无法注册快捷键：" + "、".join(failed) if failed else "")
 
     @pyqtSlot(list)
     def _on_hotkeys_changed(self, hotkeys: list[dict]) -> None:
@@ -771,7 +817,7 @@ class MainWindow(QMainWindow):
     @pyqtSlot(str)
     def _handle_remote_action(self, action: str) -> None:
         """处理来自远程监控的显式启停或切换指令（防条件停机瞬间反向误启动 Q04）."""
-        if self._suppress_floating or getattr(self, "_is_selecting", False):
+        if self._suppress_floating or self._is_selecting or self._engine_dying:
             return
         act = (action or "toggle").strip().lower()
         running = bool(self._engine and self._engine.isRunning())
@@ -791,6 +837,8 @@ class MainWindow(QMainWindow):
         """双向切换: 运行中则停止, 未运行则启动. 选区遮罩或窗口关闭期间忽略触发."""
         if self._suppress_floating or getattr(self, "_is_selecting", False):
             return
+        if getattr(self._settings_page, "_recording_hotkey", False) or self._engine_dying:
+            return
         if self._engine and self._engine.isRunning():
             self._stop_engine()
         else:
@@ -801,9 +849,23 @@ class MainWindow(QMainWindow):
             self._start_engine()
 
     def _start_engine(self) -> None:
+        # 启动确认框会进入嵌套事件循环，不能让按键或手机指令并发创建第二个引擎。
+        if (self._starting or self._editing_scheme or self._close_pending
+                or self._settings_page._recording_hotkey or self.sidebar.is_running()):
+            return
+        self._starting = True
+        try:
+            self._start_engine_checked()
+        finally:
+            self._starting = False
+
+    def _start_engine_checked(self) -> None:
         if self._engine_dying:
             # 旧引擎线程尚未退出（wait 超时兜底场景），拒绝启动新引擎
             self.sidebar.status_line1.setText("引擎正在退出")
+            if self._floating_widget and self._floating_widget.isVisible():
+                self._floating_widget.sync_from_sidebar(self.sidebar)
+            self._update_remote_status_cache()
             logger.warning("旧引擎线程尚未退出，拒绝启动新引擎")
             return
 
@@ -816,29 +878,7 @@ class MainWindow(QMainWindow):
         ):
             w.setToolTip("")
 
-        # 启动前预先触发表单失焦校验与停止条件下拉框刷新，确保同步前数据一致 (FIX-02)
-        for card in self._task_cards:
-            card._validate_name()
-        self._refresh_stop_task_combo()
-
-        # 启动前同步所有设置到 _global_settings
-        self._sync_settings_to_global()
-
-        # 校验名称：检查是否有重复或空名称
-        name_count: dict[str, list] = {}
-        for card in self._task_cards:
-            name = card.name_edit.text().strip()
-            name_count.setdefault(name, []).append(card)
-
-        has_error = False
-        for name, cards in name_count.items():
-            if not name or len(cards) > 1:
-                for card in cards:
-                    card._name_has_error = True
-                    card._set_name_error_style()
-                has_error = True
-
-        if has_error:
+        if not self._validate_task_names():
             self.sidebar.status_line1.setText("名称有误")
             self._set_sidebar_icon(1, "alert-triangle", CLR_STATUS_ERR)
             self.sidebar.status_line2.setText("请检查重复/空名称")
@@ -847,25 +887,28 @@ class MainWindow(QMainWindow):
             self._set_sidebar_icon(3, "timer", CLR_TEXT_SUB)
             if self._floating_widget and self._floating_widget.isVisible():
                 self._floating_widget.sync_from_sidebar(self.sidebar)
-            self._update_remote_status_cache()  # 插入点E1
+            self._update_remote_status_cache()
             return
 
-        # 收集所有配置完整的任务
+        self._refresh_stop_task_combo()
+
+        invalid = [c.name_edit.text() for c in self._task_cards if c.chk_enabled.isChecked() and c.has_invalid_roi()]
+        if invalid:
+            self.sidebar.status_line1.setText("识别范围无效")
+            self._set_sidebar_icon(1, "alert-triangle", CLR_STATUS_ERR)
+            self.sidebar.status_line2.setText(invalid[0])
+            self._set_sidebar_icon(2, "target", CLR_STATUS_ERR)
+            self.sidebar.status_line3.setText("请重选或重置")
+            self._set_sidebar_icon(3, "pencil", CLR_TEXT_SUB)
+            self.sidebar.status_line2.setToolTip("识别范围无效：" + "、".join(invalid))
+            if self._floating_widget and self._floating_widget.isVisible():
+                self._floating_widget.sync_from_sidebar(self.sidebar)
+            self._update_remote_status_cache()
+            return
+
         configs = self._collect_task_configs()
         if not configs:
-            all_configured_without_chk = []
-            for card in self._task_cards:
-                has_image = bool(card._image_path and os.path.isfile(card._image_path))
-                if card._click_on_match:
-                    cfg_ok = has_image
-                elif card._multi_region:
-                    cfg_ok = has_image and len(card._regions) > 0
-                else:
-                    cfg_ok = has_image and card._region is not None
-                if cfg_ok:
-                    all_configured_without_chk.append(card)
-
-            if all_configured_without_chk and all(not c.chk_enabled.isChecked() for c in all_configured_without_chk):
+            if any(c.is_configured(require_enabled=False) for c in self._task_cards):
                 self.sidebar.status_line1.setText("无启用任务")
                 self._set_sidebar_icon(1, "alert-triangle", CLR_STATUS_ERR)
                 self.sidebar.status_line2.setText("请至少勾选")
@@ -882,14 +925,22 @@ class MainWindow(QMainWindow):
             # 同步到悬浮窗
             if self._floating_widget and self._floating_widget.isVisible():
                 self._floating_widget.sync_from_sidebar(self.sidebar)
-            self._update_remote_status_cache()  # 插入点E2
+            self._update_remote_status_cache()
             return
 
-        # 启动前校验所有启用任务的模板图片可被 OpenCV 正常解码
+        # 启动前校验所有启用任务的模板图片可被 OpenCV 正常解码（按路径去重，避免重复读盘解码）
+        template_ok_cache: dict[str, bool] = {}
+
+        def _is_valid_template(path: str) -> bool:
+            key = os.path.abspath(path)
+            if key not in template_ok_cache:
+                template_ok_cache[key] = (image_engine.load_template(path) is not None)
+            return template_ok_cache[key]
+
         broken_tasks = [
             cfg["name"]
             for cfg in configs
-            if image_engine.load_template(cfg["image_path"]) is None
+            if not _is_valid_template(cfg["image_path"])
         ]
         if broken_tasks:
             first_name = broken_tasks[0]
@@ -911,8 +962,7 @@ class MainWindow(QMainWindow):
         self._stop_by_condition = False
         self._manual_stop = False
         self._last_condition_stop_mono = 0.0
-        stop_conditions = self._global_settings.get("stop_conditions", {"enabled": False})
-        effective_sc = copy.deepcopy(stop_conditions) if isinstance(stop_conditions, dict) else {"enabled": False}
+        effective_sc = self._collect_stop_conditions()
 
         # 警告 tooltip 无条件预清理（P2-6 / R5）
         self.sidebar.nav_stop.setToolTip("")
@@ -934,7 +984,7 @@ class MainWindow(QMainWindow):
                 if not img_path or not os.path.isfile(img_path):
                     warnings.append("条件三的图片文件未设置、不存在或已被移动，该条件将不会生效")
                     cond3["enabled"] = False
-                elif image_engine.load_template(img_path) is None:
+                elif not _is_valid_template(img_path):
                     warnings.append("条件三的图片文件无法解码，该条件将不会生效")
                     cond3["enabled"] = False
             if warnings:
@@ -958,7 +1008,11 @@ class MainWindow(QMainWindow):
                     if msg.clickedButton() != btn_go:
                         return
 
-        self._save_config(notify_on_error=True)  # 参数校验全部通过后自动存盘 (BUG-09)
+        if self._close_pending:
+            return
+        self._save_config(notify_on_error=True)  # 启动前同步全部设置并存盘
+        if self._close_pending:
+            return
         # 启动前安全清理所有卡片上的测试高亮浮窗
         for c in self._task_cards:
             if hasattr(c, "close_highlight_overlay"):
@@ -1019,27 +1073,33 @@ class MainWindow(QMainWindow):
         run_id = data.get("run_id", 0)
         if run_id and run_id != self._run_generation:
             return
-        if hasattr(self, "_dashboard_page"):
+        if data.get("partial"):
+            self._dashboard_page.on_partial_clicks_recorded(data)
+        else:
             self._dashboard_page.on_task_triggered(data)
+        self._update_remote_status_cache()
+
+    def _request_engine_stop(self) -> None:
+        """手动、条件和关窗停机共用同一收尾路径。只有退出后才能读取线程的余量。"""
+        engine = self._engine
+        if not engine or self._engine_dying:
+            return
+        self._disconnect_engine_signals(engine)
+        engine.stop()
+        if engine.wait(3000):
+            self._finalize_stopped_engine(engine)
+            self._engine = None
+            return
+        logger.warning("引擎仍在退出，延后重启和关窗")
+        self._engine_dying = True
+        engine.finished.connect(lambda eng=engine: self._on_dying_engine_finished(eng))
+        if not engine.isRunning():
+            self._on_dying_engine_finished(engine)
 
     def _stop_engine(self) -> None:
         self._manual_stop = True
-        if self._engine:
-            old_engine = self._engine
-            self._disconnect_engine_signals(old_engine)
-            old_engine.stop()
-            if not old_engine.wait(3000):
-                logger.error("引擎线程未在 3 秒内退出，进入等待退出状态")
-                self._engine_dying = True
-                old_engine.finished.connect(
-                    lambda eng=old_engine: self._on_dying_engine_finished(eng)
-                )
-                if not old_engine.isRunning():
-                    self._on_dying_engine_finished(old_engine)
-            else:
-                self._finalize_stopped_engine(old_engine)
-
-        self._on_engine_finished()  # 幂等，超时/正常都执行，保证 UI 不卡在"运行中"
+        self._request_engine_stop()
+        self._on_engine_finished()
 
     def _apply_state_to_sidebar(
         self,
@@ -1101,6 +1161,8 @@ class MainWindow(QMainWindow):
         run_id = payload.get("run_id", 0)
         if run_id and run_id != self._run_generation:
             return
+        if self._manual_stop or self._stop_by_condition:
+            return
         self._apply_state_to_sidebar(
             str(payload.get("phase", "")),
             task_name=str(payload.get("task_name", "")),
@@ -1127,50 +1189,57 @@ class MainWindow(QMainWindow):
             self._apply_state_to_sidebar("stopped")
 
     def _on_engine_finished(self, run_id: int | None = None) -> None:
-        if run_id is not None and run_id != self._run_generation:
+        if run_id is not None and (run_id != self._run_generation or self._manual_stop):
             return
         if self._stop_by_condition:
             return
 
-        self._stop_reason = ""
-        self.sidebar.set_engine_running(False)
+        failure = ""
+        if self._engine and not self._engine_dying:
+            failure = getattr(self._engine, "failure_reason", "")
+            self._finalize_stopped_engine(self._engine)
+            self._engine = None
+        self._stop_reason = failure
         sb = self.sidebar
-        sb.status_line1.setText("就绪")
-        self._set_sidebar_icon(1, "zap", CLR_TEXT_SUB)
-        sb.status_line2.setText("—")
+        sb.set_engine_running(False)
+        sb.status_line1.setText("运行异常" if failure else "就绪")
+        self._set_sidebar_icon(1, "alert-triangle" if failure else "zap", CLR_STATUS_ERR if failure else CLR_TEXT_SUB)
+        sb.status_line2.setText("请检查任务配置" if failure else "—")
         self._set_sidebar_icon(2, "mouse", CLR_TEXT_SUB)
         sb.status_line3.setText("—")
         self._set_sidebar_icon(3, "timer", CLR_TEXT_SUB)
-
         for w in (
             sb.status_line1, sb.status_icon1,
             sb.status_line2, sb.status_icon2,
             sb.status_line3, sb.status_icon3,
         ):
-            w.setToolTip("")
-
-        # 统一同步悬浮窗状态（引擎停止完成后）
-        if self._floating_widget and self._floating_widget.isVisible():
-            self._floating_widget.sync_from_sidebar(sb)
-
+            w.setToolTip(failure)
         self._restore_window_if_auto_minimized()
-        if hasattr(self, "_dashboard_page"):
-            self._dashboard_page.on_engine_stopped()
-        self._update_remote_status_cache()  # 插入点C
-        self._set_engine_controls_locked(False)
+        self._dashboard_page.on_engine_stopped(save=not self._close_pending)
+        self._sync_stop_controls()
+
+    def _sync_stop_controls(self) -> None:
+        if self._engine_dying:
+            self.sidebar.status_line1.setText("引擎正在退出")
+        self.sidebar.btn_toggle.setEnabled(not self._engine_dying)
+        self._dashboard_page.btn_clear.setEnabled(not self._engine_dying)
+        self._set_engine_controls_locked(self._engine_dying)
+        if self._floating_widget and self._floating_widget.isVisible():
+            self._floating_widget.sync_from_sidebar(self.sidebar)
+        self._update_remote_status_cache()
 
     def _on_dying_engine_finished(self, engine: EngineThread | None = None) -> None:
-        """wait 超时后旧引擎线程真正退出时的幂等清理（补收尾包并解锁重启）."""
-        target = engine or self._engine
-        harvested = self._finalize_stopped_engine(target)
-        if harvested:
-            self._update_remote_status_cache()
-        if engine is None or self._engine is engine:
-            self._engine = None
-            self._engine_dying = False
-            if not self.sidebar.is_running() and self.sidebar.status_line1.text() == "引擎正在退出":
-                self.sidebar.status_line1.setText("就绪")
-                self._set_sidebar_icon(1, "zap", CLR_TEXT_SUB)
+        """延迟到达的回调只处理本次等待的线程，不能改变下一轮的状态。"""
+        if not self._engine_dying or (engine is not None and self._engine is not engine):
+            return
+        self._finalize_stopped_engine(self._engine)
+        self._engine = None
+        self._engine_dying = False
+        if self.sidebar.status_line1.text() == "引擎正在退出":
+            self.sidebar.status_line1.setText("已自动停止" if self._stop_by_condition else "就绪")
+        self._sync_stop_controls()
+        if self._close_pending:
+            QTimer.singleShot(0, self.close)
 
     def _collect_task_configs(self) -> list[dict]:
         configs = []
@@ -1184,6 +1253,7 @@ class MainWindow(QMainWindow):
     def _next_task_name(self) -> str:
         """生成 '任务N' 格式的唯一名称."""
         existing = {c.name_edit.text().strip() for c in self._task_cards}
+        existing.update(c._last_valid_name for c in self._task_cards)
         n = len(self._task_cards) + 1
         while f"任务{n}" in existing:
             n += 1
@@ -1220,12 +1290,9 @@ class MainWindow(QMainWindow):
                 insert_pos = self._card_layout.count() - 1
             self._card_layout.insertWidget(insert_pos, card)
 
-        self._refresh_move_buttons()
         if refresh_combo:
+            self._refresh_move_buttons()
             self._refresh_stop_task_combo()
-        # 启动后检查图片是否存在
-        if card._image_path:
-            card.check_image_exists()
         return card
 
     def _duplicate_task(self, card: CollapsibleTaskCard) -> None:
@@ -1234,17 +1301,15 @@ class MainWindow(QMainWindow):
                 or any(getattr(c, "_is_deleting", False) for c in self._card_container.findChildren(CollapsibleTaskCard))
                 or card not in self._task_cards):
             return
-        card._validate_name()
-        data = copy.deepcopy(card.to_dict())
-        raw_name = data.get("name", "任务").strip() or "任务"
-        base_name = re.sub(r"\(\d+\)$", "", raw_name).strip() or "任务"
+        if not self._validate_task_names():
+            return
+        data = card.to_dict()
         existing = {c.name_edit.text().strip() for c in self._task_cards}
-        n = 2
-        new_name = f"{base_name}({n})"
-        while new_name in existing:
-            n += 1
-            new_name = f"{base_name}({n})"
-        data["name"] = new_name
+        data["name"] = deduplicate_task_name(
+            data.get("name", "任务"),
+            existing,
+            force_increment=True,
+        )
 
         try:
             idx = self._task_cards.index(card)
@@ -1282,10 +1347,8 @@ class MainWindow(QMainWindow):
         self._task_cards.remove(card)
         card._is_deleting = True
         self._refresh_move_buttons()
-        # 删除卡片后，触发剩余报错卡片重新校验，若重名冲突已解除则立即消除红框
-        for c in self._task_cards:
-            if getattr(c, "_name_has_error", False):
-                c._validate_name()
+        self._validate_task_names()
+        self._refresh_stop_task_combo()
 
         # 阶段1: 透明度动画 1.0 → 0.0
         # 动态创建 opacity effect 替换 shadow（QGraphicsEffect 互斥）
@@ -1311,8 +1374,6 @@ class MainWindow(QMainWindow):
             def on_height_done():
                 self._card_layout.removeWidget(card)
                 card.deleteLater()
-                self._refresh_move_buttons()
-                self._refresh_stop_task_combo()
 
             height_anim.finished.connect(on_height_done)
             height_anim.start(QPropertyAnimation.DeletionPolicy.DeleteWhenStopped)
@@ -1381,7 +1442,7 @@ class MainWindow(QMainWindow):
         def _finish_move():
             self._moveAnimating = False
             self._refresh_move_buttons()
-            running = self.sidebar.is_running()
+            running = self.sidebar.is_running() or self._engine_dying
             for c in self._task_cards:
                 c.btn_delete.setEnabled(not running)
                 if hasattr(c, "btn_copy"):
@@ -1426,7 +1487,7 @@ class MainWindow(QMainWindow):
 
     def _refresh_move_buttons(self) -> None:
         """刷新上下移按钮状态（带运行期保护 R4）"""
-        if self.sidebar.is_running():
+        if self.sidebar.is_running() or self._engine_dying or self._moveAnimating:
             for card in self._task_cards:
                 card.btn_up.setEnabled(False)
                 card.btn_down.setEnabled(False)
@@ -1441,6 +1502,8 @@ class MainWindow(QMainWindow):
         self.btn_import.setEnabled(not locked)
         self.btn_export.setEnabled(not locked)
         self._stop_conditions_page.set_controls_enabled(not locked)
+        if hasattr(self, "_settings_page"):
+            self._settings_page.set_running_locked(locked)
         for card in self._task_cards:
             card.set_running_locked(locked)
         if not locked:
@@ -1456,26 +1519,6 @@ class MainWindow(QMainWindow):
             exported = self._dashboard_page.export_stats_history()
             if exported:
                 self._global_settings["stats_history"] = exported
-
-    def on_task_renamed(self, old_name: str, new_name: str) -> None:
-        """接收任务卡片改名事件，安全转发至看板进行数据合并迁移，并同步停止条件下拉框."""
-        try:
-            if hasattr(self, "_dashboard_page"):
-                self._dashboard_page.on_task_renamed(old_name, new_name)
-            # 同步更新停止条件一的目标任务名称，避免用户改名后条件一失效 (P3-6)
-            if hasattr(self, "combo_stop_task"):
-                cur_target = self.combo_stop_task.currentText().strip()
-                if cur_target == old_name:
-                    old_idx = self.combo_stop_task.findText(old_name)
-                    if old_idx >= 0:
-                        self.combo_stop_task.setItemText(old_idx, new_name)
-                        self.combo_stop_task.setCurrentIndex(old_idx)
-                    else:
-                        idx = self.combo_stop_task.findText(new_name)
-                        if idx >= 0:
-                            self.combo_stop_task.setCurrentIndex(idx)
-        except Exception as e:
-            logger.error(f"任务改名联动处理异常: {e}")
 
     @property
     def _stop_image_path(self) -> str | None:
@@ -1497,20 +1540,40 @@ class MainWindow(QMainWindow):
         scheme_io.exec_msgbox_centered(self, msg)
 
     def _on_export(self) -> None:
-        scheme_io.export_scheme_dialog(self)
+        self._run_scheme_dialog(scheme_io.export_scheme_dialog)
 
     def _on_import(self) -> None:
-        scheme_io.import_scheme_dialog(self)
+        self._run_scheme_dialog(scheme_io.import_scheme_dialog)
+
+    def _run_scheme_dialog(self, dialog) -> None:
+        if self._editing_scheme or self.sidebar.is_running() or self._engine_dying:
+            return
+        self._editing_scheme = True
+        try:
+            if not self._validate_task_names():
+                msg = self._styled_msgbox()
+                msg.setWindowTitle("任务重名")
+                msg.setText("请先修改标红的重复任务名称，再导入或导出方案。")
+                self._exec_msgbox_centered(msg)
+                return
+            dialog(self)
+        finally:
+            self._editing_scheme = False
 
     def _save_config(self, notify_on_error: bool = False) -> bool:
-        self._sync_settings_to_global()
-        if getattr(self, "_config_save_blocked", False):
-            logger.warning("启动时配置文件读取失败且未成功备份，已跳过自动保存以保护磁盘上的原配置文件。")
+        if self._config_save_blocked:
+            self._settings_page.collect_ui_settings(self._global_settings)
+            logger.warning("原配置处于保护状态，已跳过自动保存。")
             return False
-        res = save_config(
-            self._global_settings,
-            [card.to_dict() for card in self._task_cards],
-        )
+        valid = self._validate_task_names()
+        self._sync_settings_to_global()
+        tasks = []
+        for card in self._task_cards:
+            data = card.to_dict()
+            if not valid and card._last_valid_name:
+                data["name"] = card._last_valid_name
+            tasks.append(data)
+        res = save_config(self._global_settings, tasks)
         ok = (res is not False)
         if not ok:
             logger.error("配置写入磁盘失败，请检查磁盘空间或目录权限。")
@@ -1535,15 +1598,11 @@ class MainWindow(QMainWindow):
         self._config_save_blocked = bool(protect_existing)
         if warning_msg:
             self._startup_config_warning = warning_msg
-        if data is None:
+        if data is None or not isinstance(data, dict):
             self._global_settings["hotkeys"] = [{"key": "f8", "enabled": True}]
             self._global_settings["hotkeys_enabled"] = True
             self._settings_page.apply_ui_settings(self._global_settings)
-            self._hotkey_mgr.register_all(self, "_toggle_engine", self._global_settings["hotkeys"])
-            self._add_task()
-            return
-
-        if not isinstance(data, dict):
+            self._restore_hotkeys()
             self._add_task()
             return
 
@@ -1551,9 +1610,12 @@ class MainWindow(QMainWindow):
         if isinstance(saved, dict):
             self._global_settings.update(saved)
 
-        raw_history = self._global_settings.get("stats_history") or data.get("stats_history")
-        if hasattr(self, "_dashboard_page"):
-            self._dashboard_page.load_stats_history(raw_history)
+        raw_history = self._global_settings.get("stats_history", data.get("stats_history"))
+        self._dashboard_page.load_stats_history(raw_history)
+        if self._dashboard_page._stats_load_failed:
+            # 兼容历史版本将统计放在根节点的格式，后续保存设置时原样保留。
+            self._global_settings["stats_history"] = raw_history
+            self._startup_config_warning = "部分历史统计无法读取，已保留原始数据。本次新增统计暂时无法保存，请先备份并检查配置。"
 
         # 先恢复设置页控件，再由主窗口恢复窗口、热键与常驻悬浮窗状态。
         self._settings_page.apply_ui_settings(self._global_settings)
@@ -1565,31 +1627,28 @@ class MainWindow(QMainWindow):
         if self.chk_always_floating.isChecked():
             self._sync_and_show_floating()
 
-        tasks_raw = data.get("tasks") or []
-        if not isinstance(tasks_raw, list):
-            logger.error("config.json 中 tasks 字段格式不正确，已忽略任务列表")
-            tasks_raw = []
-        for item in tasks_raw:
-            if not isinstance(item, dict):
-                continue
-            name_val = item.get("name")
-            if not isinstance(name_val, str) or not name_val.strip():
-                item["name"] = self._next_task_name()
-            else:
-                name = name_val.strip()
-                existing = {c.name_edit.text().strip() for c in self._task_cards}
-                if name in existing:
-                    n = 2
-                    while f"{name}({n})" in existing:
-                        n += 1
-                    item["name"] = f"{name}({n})"
-                else:
-                    item["name"] = name
+        tasks_raw = data.get("tasks", [])
+        if (not isinstance(tasks_raw, list)
+                or any(not isinstance(item, dict) for item in tasks_raw)
+                or ("settings" in data and not isinstance(saved, dict))):
+            self._config_save_blocked = True
+            self._startup_config_warning = (
+                "配置中的任务或设置格式不正确，仅显示可读取的内容。为保护原文件，本次暂停自动保存。"
+                "请先备份并检查 config.json，可用导出方案保留当前任务。"
+            )
+            logger.warning(self._startup_config_warning)
+        items = [dict(item) for item in tasks_raw if isinstance(item, dict)] if isinstance(tasks_raw, list) else []
+        names = assign_task_names(items, set())
+        for item in items:
             self._add_task(item, refresh_combo=False)
-
-        # 先刷新任务下拉框，再恢复引用任务名称的停止条件。
+        self._refresh_move_buttons()
         self._refresh_stop_task_combo()
         sc = self._global_settings.get("stop_conditions")
+        if isinstance(sc, dict):
+            tc = sc.get("task_exec_count")
+            if isinstance(tc, dict) and isinstance(tc.get("task_name"), str):
+                # 缺失的目标不能因为自动命名刚好补上同名任务而重新生效。
+                sc = {**sc, "task_exec_count": {**tc, "task_name": names.get(tc["task_name"].strip(), "")}}
         self._stop_conditions_page.apply_stop_conditions(sc if isinstance(sc, dict) else {})
 
     def showEvent(self, event) -> None:
@@ -1619,25 +1678,23 @@ class MainWindow(QMainWindow):
         for card in self._task_cards:
             if hasattr(card, "close_highlight_overlay"):
                 card.close_highlight_overlay()
-        if self._engine and self._engine.isRunning():
-            self._disconnect_engine_signals(self._engine)
-            self._engine.stop()
-            if not self._engine.wait(3000):
-                logger.error("引擎线程未在 3 秒内退出，进程即将结束")
-            self._finalize_stopped_engine(self._engine)
-            if hasattr(self, "_dashboard_page"):
-                self._dashboard_page.on_engine_stopped()
+        self._close_pending = True
+        self._manual_stop = True
+        self._request_engine_stop()
+        if self._engine_dying:
+            # 避免销毁仍在工作的 QThread，退出信号到达后自动继续关窗。
+            self.sidebar.set_engine_running(False)
+            self._sync_stop_controls()
+            event.ignore()
+            return
+        self._dashboard_page.on_engine_stopped(save=False)
 
-        # 同步所有设置到 _global_settings (包含看板已结算的历史快照)
-        self._sync_settings_to_global()
-
-        # ===== 新增：停止远程监控服务器（异步，不阻塞UI）=====
+        # 停止远程监控服务器（异步，不阻塞 UI）
         if self._remote_server:
             from remote_server import stop_server_async
             stop_server_async(self._remote_server, self._remote_thread)
             self._remote_server = None
             self._remote_thread = None
-        # ===== 新增结束 =====
         # 显式收起气泡与看板非模态弹窗，防止残留在桌面上
         QToolTip.hideText()
         dashboard = getattr(self, "_dashboard_page", None)
@@ -1651,10 +1708,12 @@ class MainWindow(QMainWindow):
                         pass
         # 保存悬浮窗位置并清理（仅在存在用户确认过的位置记录时写入）
         if self._floating_widget:
+            self._floating_widget._stop_running_anim()
             if self._floating_widget._last_pos is not None:
                 pos = self._floating_widget._last_pos
                 self._global_settings["floating_widget_pos"] = [pos.x(), pos.y()]
             self._floating_widget.close()
+            self._floating_widget.deleteLater()
             self._floating_widget = None
         self._save_config(notify_on_error=True)
         image_engine.close_thread_sct()

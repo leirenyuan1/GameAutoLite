@@ -5,6 +5,7 @@
 支持基于线程本地存储 (TLS) 的 mss 句柄复用与释放机制, 避免多线程句柄冲突与频繁创建销毁.
 
 对外接口:
+  - screenshot_to_bgr(sct_img) -> numpy.ndarray  # 将 mss 截图转换为独立 BGR 数组
   - take_screenshot() -> numpy.ndarray       # 截全屏, 返回 BGR 数组 (带重建重试与 fallback)
   - close_thread_sct() -> None               # 显式释放当前线程本地 mss 实例与 GDI 资源
   - load_template(image_path) -> numpy.ndarray | None  # 加载模板图
@@ -14,6 +15,7 @@
 """
 
 import logging
+import math
 import threading
 
 import cv2
@@ -45,6 +47,16 @@ def close_thread_sct() -> None:
         _tls.sct = None
 
 
+def screenshot_to_bgr(sct_img) -> np.ndarray:
+    """优先借用 mss 的原始 BGRA 缓冲区，仅在颜色转换时分配独立的 BGR 图像。"""
+    pixels = getattr(sct_img, "raw", None)
+    if pixels is None:
+        # 兼容只提供 bgra 的截图对象，避免在有 raw 时也求值并复制整帧。
+        pixels = sct_img.bgra
+    bgra = np.frombuffer(pixels, dtype=np.uint8).reshape(sct_img.height, sct_img.width, 4)
+    return cv2.cvtColor(bgra, cv2.COLOR_BGRA2BGR)
+
+
 def take_screenshot() -> np.ndarray:
     """
     使用 mss 截取全屏, 返回 BGR 格式的 numpy 数组.
@@ -54,12 +66,7 @@ def take_screenshot() -> np.ndarray:
     def _grab() -> np.ndarray:
         sct = _get_thread_sct()
         monitor = sct.monitors[1]
-        sct_img = sct.grab(monitor)
-        # 直接基于底层 BGRA 缓冲区单次转换出连续 BGR 数组，避免双重整屏拷贝
-        bgra = np.frombuffer(sct_img.bgra, dtype=np.uint8).reshape(
-            sct_img.height, sct_img.width, 4
-        )
-        return cv2.cvtColor(bgra, cv2.COLOR_BGRA2BGR)
+        return screenshot_to_bgr(sct.grab(monitor))
 
     try:
         return _grab()
@@ -69,6 +76,7 @@ def take_screenshot() -> np.ndarray:
         try:
             return _grab()
         except Exception as e2:
+            close_thread_sct()
             logger.warning(f"mss 重建重试仍失败, 降级至 PIL.ImageGrab: {e2}")
             try:
                 from PIL import ImageGrab
@@ -102,6 +110,19 @@ def load_template(image_path: str) -> np.ndarray | None:
         return None
 
 
+def _is_solid_uint8(template: np.ndarray) -> bool:
+    """只接受每个像素完全相同的 uint8 图像；不同颜色通道的值可以不同。"""
+    if template.dtype != np.uint8 or not template.size:
+        return False
+    h, w = template.shape[:2]
+    if not np.array_equal(template[0, 0], template[h // 2, w // 2]):
+        return False
+    # 先检查首行相邻像素，再检查相邻整行。切片均为视图，无需展开或复制整张模板。
+    if w > 1 and cv2.norm(template[:1, 1:], template[:1, :-1], cv2.NORM_INF) != 0:
+        return False
+    return h == 1 or cv2.norm(template[1:], template[:-1], cv2.NORM_INF) == 0
+
+
 def find_best_match(
     screenshot: np.ndarray,
     template: np.ndarray,
@@ -120,6 +141,8 @@ def find_best_match(
     if search_region is not None:
         try:
             rx, ry, rw, rh = search_region
+            if any(isinstance(v, bool) for v in (rx, ry, rw, rh)):
+                return None
             x1 = max(0, min(int(rx), img_w))
             y1 = max(0, min(int(ry), img_h))
             x2 = max(0, min(int(rx + rw), img_w))
@@ -141,6 +164,17 @@ def find_best_match(
         return None
 
     try:
+        if _is_solid_uint8(template):
+            # 纯色模板的相关系数分母为零，改用最小平方差定位。
+            result = cv2.matchTemplate(crop, template, cv2.TM_SQDIFF)
+            _, _, (x, y), _ = cv2.minMaxLoc(result)
+            # 响应图是 float32，可能把完全相同的图算成非零，或把微小差异舍为零。
+            # 只在最低点上按实际像素重算平方差之和，逐像素相同才得到满分。
+            candidate = crop[y:y + th, x:x + tw]
+            min_sqdiff = cv2.norm(candidate, template, cv2.NORM_L2SQR)
+            score = max(0.0, 1.0 - math.sqrt(min_sqdiff / template.size) / 255.0)
+            return (x + offset_x, y + offset_y, tw, th, score)
+
         result = cv2.matchTemplate(crop, template, cv2.TM_CCOEFF_NORMED)
         _, max_val, _, max_loc = cv2.minMaxLoc(result)
         score = max(0.0, min(1.0, float(max_val))) if np.isfinite(max_val) else 0.0
@@ -169,7 +203,7 @@ def find_template(
     threshold: float = 0.8,
 ) -> tuple[int, int, int, int] | None:
     """
-    使用 cv2.matchTemplate + TM_CCOEFF_NORMED 进行模板匹配.
+    复用统一的模板匹配与评分规则。
     若最高匹配分数 >= threshold, 返回匹配区域 (x, y, w, h). 否则返回 None.
     """
     res = find_template_with_score(screenshot, template, threshold)

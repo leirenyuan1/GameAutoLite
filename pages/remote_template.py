@@ -53,6 +53,7 @@ MOBILE_HTML_TEMPLATE = """<!DOCTYPE html>
         }
         .btn-start { background: #43A047; color: white; }
         .btn-stop { background: #EF5350; color: white; }
+        .btn-stopping { background: #607D8B; color: white; }
         .btn-screenshot { background: #2196F3; color: white; }
         .btn:disabled { opacity: 0.6; cursor: not-allowed; }
         .frequency-selector {
@@ -150,6 +151,8 @@ MOBILE_HTML_TEMPLATE = """<!DOCTYPE html>
         let refreshInterval = 2000;
         let timer = null;
         let lastRunningState = false;
+        let isStopping = false;
+        let togglePending = false;
 
         function safeGetToken() {
             try { return localStorage.getItem('rm_token') || ''; } catch (e) { return ''; }
@@ -206,6 +209,21 @@ MOBILE_HTML_TEMPLATE = """<!DOCTYPE html>
             bar.style.color = '#EF5350';
         }
 
+        function renderToggleButton() {
+            const btn = document.getElementById('toggle-btn');
+            btn.disabled = isStopping || togglePending;
+            if (isStopping) {
+                btn.innerHTML = icon('hourglass', 16) + ' 正在停止…';
+                btn.className = 'btn btn-stopping';
+            } else if (lastRunningState) {
+                btn.innerHTML = icon('stop', 16) + ' 停止';
+                btn.className = 'btn btn-stop';
+            } else {
+                btn.innerHTML = icon('play', 16) + ' 开始';
+                btn.className = 'btn btn-start';
+            }
+        }
+
         // 渲染状态卡片 (BUG-06, BUG-11: 抽取公共函数消除重复请求)
         function renderStatus(data) {
             setStatusIcon(document.getElementById('icon1'), data.icon1);
@@ -218,15 +236,9 @@ MOBILE_HTML_TEMPLATE = """<!DOCTYPE html>
             if (data.run_duration) document.getElementById('run-duration').textContent = data.run_duration;
             if (data.total_matches !== undefined) document.getElementById('total-matches').textContent = data.total_matches;
 
-            const btn = document.getElementById('toggle-btn');
             lastRunningState = !!data.is_running;
-            if (data.is_running) {
-                btn.innerHTML = icon('stop', 16) + ' 停止';
-                btn.className = 'btn btn-stop';
-            } else {
-                btn.innerHTML = icon('play', 16) + ' 开始';
-                btn.className = 'btn btn-start';
-            }
+            isStopping = data.is_stopping === true;  // 旧版桌面端没有该字段
+            renderToggleButton();
 
             const stopCard = document.getElementById('stop-card');
             if (stopCard) {
@@ -248,11 +260,6 @@ MOBILE_HTML_TEMPLATE = """<!DOCTYPE html>
         function validateAndStart() {
             authState = 'checking';
             fetchWithTimeout('/status', { headers: authHeaders() }, 3000)
-                .then(r => {
-                    if (r.status === 401) { enterTokenScreen('令牌无效或已过期', true); return null; }
-                    if (!r.ok) throw new Error('http ' + r.status);
-                    return r.json();
-                })
                 .then(data => {
                     if (!data) return;
                     safeSetToken(token);
@@ -296,19 +303,34 @@ MOBILE_HTML_TEMPLATE = """<!DOCTYPE html>
             el.style.color = spec.color || DEFAULT_ICON_COLOR;
         }
 
-        function fetchWithTimeout(url, options = {}, timeout = 3000) {
-            if (typeof AbortController !== 'undefined') {
-                const controller = new AbortController();
-                const timerId = setTimeout(() => controller.abort(), timeout);
-                const opts = Object.assign({}, options, { signal: controller.signal });
-                return fetch(url, opts).finally(() => clearTimeout(timerId));
-            }
-            return Promise.race([
-                fetch(url, options),
-                new Promise((_, reject) =>
-                    setTimeout(() => reject(new Error('timeout')), timeout)
-                )
-            ]);
+        function fetchWithTimeout(url, options = {}, timeout = 3000, readBody = r => r.json()) {
+            const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+            const opts = controller ? Object.assign({}, options, { signal: controller.signal }) : options;
+            // fetch 收到响应头就会完成，计时必须持续到 JSON 或截图读取完毕。
+            const request = fetch(url, opts).then(r => {
+                if (!r.ok) {
+                    const error = new Error('http ' + r.status);
+                    error.status = r.status;
+                    throw error;
+                }
+                return readBody(r);
+            });
+            let timerId;
+            const deadline = new Promise((_, reject) => {
+                timerId = setTimeout(() => {
+                    const error = new Error('timeout');
+                    error.name = 'AbortError';
+                    reject(error);
+                    if (controller) controller.abort();
+                }, timeout);
+            });
+            return Promise.race([request, deadline])
+                .finally(() => clearTimeout(timerId))
+                .catch(err => {
+                    if (err.status !== 401) throw err;
+                    enterTokenScreen('令牌无效或已过期', true);
+                    return null;
+                });
         }
 
         let statusInFlight = false;
@@ -316,11 +338,6 @@ MOBILE_HTML_TEMPLATE = """<!DOCTYPE html>
             if (statusInFlight) return;
             statusInFlight = true;
             fetchWithTimeout('/status', { headers: authHeaders() }, 2000)
-                .then(r => {
-                    if (r.status === 401) { enterTokenScreen('令牌无效或已过期', true); return null; }
-                    if (!r.ok) throw new Error('http ' + r.status);
-                    return r.json();
-                })
                 .then(data => {
                     if (!data) return;
                     renderStatus(data);
@@ -334,8 +351,9 @@ MOBILE_HTML_TEMPLATE = """<!DOCTYPE html>
         }
 
         function toggleEngine() {
-            const btn = document.getElementById('toggle-btn');
-            btn.disabled = true;
+            if (isStopping || togglePending) return;
+            togglePending = true;
+            renderToggleButton();
             const action = lastRunningState ? 'stop' : 'start';
             fetchWithTimeout(
                 '/toggle',
@@ -346,13 +364,14 @@ MOBILE_HTML_TEMPLATE = """<!DOCTYPE html>
                 },
                 3000
             )
-                .then(r => {
-                    if (r.status === 401) { enterTokenScreen('令牌无效或已过期', true); return; }
-                    if (!r.ok) throw new Error('http ' + r.status);
-                    setTimeout(updateStatus, 500);
-                })
+                .then(data => { if (data !== null) setTimeout(updateStatus, 500); })
                 .catch(() => { if (authState === 'valid') updateStatus(); })
-                .finally(() => { setTimeout(() => { btn.disabled = false; }, 1500); });
+                .finally(() => {
+                    setTimeout(() => {
+                        togglePending = false;
+                        renderToggleButton();
+                    }, 1500);
+                });
         }
 
         // 截图: fetch+blob（img 无法携带 header; blob URL 天然绕过 HTTP 缓存, 无需 ?t= 参数）
@@ -380,13 +399,9 @@ MOBILE_HTML_TEMPLATE = """<!DOCTYPE html>
             btn.innerHTML = icon('hourglass', 16) + ' 加载中...';
             btn.disabled = true;
 
-            fetchWithTimeout('/screenshot', { headers: authHeaders() }, 8000)
-                .then(r => {
-                    if (r.status === 401) { enterTokenScreen('令牌无效或已过期', true); throw new Error('unauthorized'); }
-                    if (!r.ok) throw new Error('http ' + r.status);
-                    return r.blob();
-                })
+            fetchWithTimeout('/screenshot', { headers: authHeaders() }, 8000, r => r.blob())
                 .then(blob => {
+                    if (!blob) return;
                     if (screenshotUrl) URL.revokeObjectURL(screenshotUrl);  // 释放上一张
                     screenshotUrl = URL.createObjectURL(blob);
                     img.onerror = () => showScreenshotError('截图解码失败，请重试');
@@ -394,7 +409,6 @@ MOBILE_HTML_TEMPLATE = """<!DOCTYPE html>
                     img.style.display = 'block';
                 })
                 .catch(err => {
-                    if (err && err.message === 'unauthorized') return;
                     showScreenshotError(err && err.name === 'AbortError' ? '截图超时，请检查网络后重试' : '截图失败，请重试');
                 })
                 .finally(() => {
@@ -412,7 +426,7 @@ MOBILE_HTML_TEMPLATE = """<!DOCTYPE html>
         }
 
         // 初始化: 启停按钮初始图标 + 鉴权入口
-        document.getElementById('toggle-btn').innerHTML = icon('play', 16) + ' 开始';
+        renderToggleButton();
 
         if (token) {
             validateAndStart();

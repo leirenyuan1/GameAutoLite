@@ -1,5 +1,6 @@
 """全局设置页 (pages/settings_page.py)"""
 from __future__ import annotations
+import logging
 from typing import TYPE_CHECKING
 
 from PyQt6.QtCore import Qt, pyqtSignal
@@ -9,6 +10,7 @@ from PyQt6.QtWidgets import (
     QSizePolicy, QDialog,
 )
 
+from hotkey_manager import normalize_hotkey
 from styles.colors import (
     CLR_TEXT_MAIN, CLR_TEXT_SUB, CLR_CARD_BORDER,
     CLR_BTN_PRIMARY,
@@ -23,6 +25,9 @@ if TYPE_CHECKING:
     from main_window import MainWindow
 
 
+logger = logging.getLogger(__name__)
+
+
 class SettingsPage(QWidget):
     hotkeys_changed = pyqtSignal(list)  # 类属性
 
@@ -30,6 +35,7 @@ class SettingsPage(QWidget):
         super().__init__(parent)
         self._main_win = main_win
         self._hotkeys: list[dict] = []
+        self._recording_hotkey = False
         self._setup_ui()
 
     def _setup_ui(self) -> None:
@@ -70,30 +76,32 @@ class SettingsPage(QWidget):
         scan_card, scan_layout = make_settings_card("扫描设置")
 
         scan_row = QHBoxLayout()
-        scan_row.setContentsMargins(0, 0, 0, 0)  # 保持原值，由 card_layout.setSpacing(6) 统一控制间距
-        scan_row.setSpacing(8)  # 原为 4
+        scan_row.setContentsMargins(0, 0, 0, 0)
+        scan_row.setSpacing(8)
 
         lbl_scan = QLabel("图像扫描间隔：")
         lbl_scan.setStyleSheet(f"color: {CLR_TEXT_MAIN}; font-size: 12px;")
-        scan_row.addWidget(lbl_scan)  # 去掉 stretch=1，让标签不占据剩余空间
+        scan_row.addWidget(lbl_scan)
 
         self.edit_scan_interval = QLineEdit("200")
-        self.edit_scan_interval.setFixedWidth(64)  # 原为 55
-        self.edit_scan_interval.setAlignment(Qt.AlignmentFlag.AlignCenter)  # 以下两行为新增
+        self.edit_scan_interval.setFixedWidth(64)
+        self.edit_scan_interval.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.edit_scan_interval.setValidator(DefaultIntValidator(0, 10000, 200, self))
         self.edit_scan_interval.editingFinished.connect(self.validate_inputs)
-        # 以下 QSS 为新增
         self.edit_scan_interval.setStyleSheet(f"""
             QLineEdit {{
                 background: white; border: 1px solid {CLR_CARD_BORDER};
                 border-radius: 6px; padding: 4px 6px;
                 font-size: 12px; color: {CLR_TEXT_MAIN};
             }}
+            QLineEdit:disabled {{
+                background: #F0F4F8; color: {CLR_TEXT_SUB};
+            }}
         """)
         scan_row.addWidget(self.edit_scan_interval)
 
         lbl_ms = QLabel("ms")
-        lbl_ms.setFixedWidth(24)  # 以下两行为新增
+        lbl_ms.setFixedWidth(24)
         lbl_ms.setStyleSheet(f"color: {CLR_TEXT_SUB}; font-size: 11px;")
         scan_row.addWidget(lbl_ms)
 
@@ -129,16 +137,16 @@ class SettingsPage(QWidget):
         self.combo_move_speed.setSizePolicy(
             QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed
         )
-        # ComboBox 样式保持不变，必须保留
         self.combo_move_speed.setStyleSheet(f"""
             QComboBox {{ background: white; border: 1px solid {CLR_CARD_BORDER};
                 border-radius: 6px; padding: 4px 8px; font-size: 12px; color: {CLR_TEXT_MAIN}; }}
+            QComboBox:disabled {{ background: #F0F4F8; color: {CLR_TEXT_SUB}; }}
             QComboBox QAbstractItemView {{ background: white; color: {CLR_TEXT_MAIN};
                 selection-background-color: {CLR_BTN_PRIMARY}; selection-color: white; }}
         """)
         speed_row.addWidget(self.combo_move_speed)
 
-        speed_row.addSpacing(12)  # 固定间距 12px，避免极小窗口下两组粘连（原为 addSpacing(4)）
+        speed_row.addSpacing(12)
 
         lbl_click = QLabel("点击速度：")
         lbl_click.setMinimumWidth(56)
@@ -153,10 +161,10 @@ class SettingsPage(QWidget):
         self.combo_click_speed.setSizePolicy(
             QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed
         )
-        # ComboBox 样式保持不变，必须保留
         self.combo_click_speed.setStyleSheet(f"""
             QComboBox {{ background: white; border: 1px solid {CLR_CARD_BORDER};
                 border-radius: 6px; padding: 4px 8px; font-size: 12px; color: {CLR_TEXT_MAIN}; }}
+            QComboBox:disabled {{ background: #F0F4F8; color: {CLR_TEXT_SUB}; }}
             QComboBox QAbstractItemView {{ background: white; color: {CLR_TEXT_MAIN};
                 selection-background-color: {CLR_BTN_PRIMARY}; selection-color: white; }}
         """)
@@ -237,9 +245,8 @@ class SettingsPage(QWidget):
 
         # 3. 透明度滑块
         opacity_container = QWidget()
-        # 删除 opacity_container.setFixedHeight(32) 这一行
         opacity_row = QHBoxLayout(opacity_container)
-        opacity_row.setContentsMargins(0, 0, 0, 0)  # 保持原值，由 card_layout.setSpacing(6) 统一控制间距
+        opacity_row.setContentsMargins(0, 0, 0, 0)
         opacity_row.setSpacing(8)
 
         # 注意：这是"悬浮窗透明度"标题标签，不是 self.label_opacity
@@ -301,7 +308,7 @@ class SettingsPage(QWidget):
 
         floating_layout.addWidget(opacity_container)
 
-        # 3. 禁用交互
+        # 4. 禁用交互
         self.chk_floating_disabled = QCheckBox("禁用悬浮窗交互（开启后所有鼠标事件穿透到下层窗口）")
         self.chk_floating_disabled.setChecked(False)
         self.chk_floating_disabled.setStyleSheet(f"""
@@ -322,11 +329,7 @@ class SettingsPage(QWidget):
 
         # 将设置容器设置为滚动区域的 widget
         scroll.setWidget(settings_container)
-        page_layout.addWidget(scroll, 1)  # stretch=1 让滚动区域占满剩余空间
-
-        # self._stack.addWidget(page)  # 由 MainWindow._setup_ui 负责 addWidget
-
-    # ---- 悬浮窗控制 ----
+        page_layout.addWidget(scroll, 1)
 
     # ---- 快捷键管理 ----
 
@@ -337,16 +340,14 @@ class SettingsPage(QWidget):
         norm = []
         seen: set[str] = set()
         for h in hotkeys:
-            if isinstance(h, dict) and isinstance(h.get("key"), str):
-                key = h["key"].strip().lower()
-                if key and key not in seen:
-                    seen.add(key)
-                    norm.append({"key": key, "enabled": bool(h.get("enabled", True))})
-            elif isinstance(h, str) and h.strip():
-                key = h.strip().lower()
-                if key not in seen:
-                    seen.add(key)
-                    norm.append({"key": key, "enabled": True})
+            raw = h.get("key") if isinstance(h, dict) else h
+            if not isinstance(raw, str):
+                continue
+            key = normalize_hotkey(raw)
+            if key and key not in seen:
+                seen.add(key)
+                enabled = bool(h.get("enabled", True)) if isinstance(h, dict) else True
+                norm.append({"key": key, "enabled": enabled})
         self._hotkeys = norm
         self._rebuild_hotkey_list()
 
@@ -440,14 +441,31 @@ class SettingsPage(QWidget):
     def _on_add_hotkey(self) -> None:
         """添加快捷键。"""
         from widgets.hotkey_capture_dialog import HotkeyCaptureDialog
-        existing = [h["key"].strip().lower() for h in self._hotkeys if isinstance(h.get("key"), str)]
-        dlg = HotkeyCaptureDialog(existing_keys=existing, parent=self)
-        if dlg.exec() == QDialog.DialogCode.Accepted:
-            key = dlg.get_hotkey_string().strip().lower()
-            if key and key not in existing:
-                self._hotkeys.append({"key": key, "enabled": True})
-                self._rebuild_hotkey_list()
-                self.hotkeys_changed.emit(self._hotkeys)
+        if self._recording_hotkey:
+            return
+        existing = [h["key"] for h in self._hotkeys]
+        self._recording_hotkey = True
+        added = False
+        dlg = None
+        try:
+            self._main_win._hotkey_mgr.unregister_all()
+            dlg = HotkeyCaptureDialog(existing_keys=existing, parent=self)
+            if dlg.exec() == QDialog.DialogCode.Accepted:
+                key = normalize_hotkey(dlg.get_hotkey_string())
+                if key and key not in existing:
+                    self._hotkeys.append({"key": key, "enabled": True})
+                    self._rebuild_hotkey_list()
+                    added = True
+        except Exception:
+            logger.exception("快捷键录制失败")
+        finally:
+            self._recording_hotkey = False
+            if added:
+                self.hotkeys_changed.emit(self._hotkeys)  # 主窗口更新配置并恢复热键
+            else:
+                self._main_win._restore_hotkeys()
+            if dlg is not None:
+                dlg.deleteLater()
 
     def _on_remove_hotkey(self, key: str) -> None:
         """删除快捷键（忽略大小写匹配）。"""
@@ -500,30 +518,12 @@ class SettingsPage(QWidget):
 
         # 兼容旧版 f8_enabled、字典映射、字符串列表和字典列表（统一小写并去重）。
         raw_hotkeys = global_settings.get("hotkeys")
-        normalized_hotkeys: list[dict] = []
-        seen_keys: set[str] = set()
-
-        def _append_hk(raw_k, enabled_flag: bool = True) -> None:
-            if isinstance(raw_k, str):
-                k = raw_k.strip().lower()
-                if k and k not in seen_keys:
-                    seen_keys.add(k)
-                    normalized_hotkeys.append({"key": k, "enabled": bool(enabled_flag)})
-
         if isinstance(raw_hotkeys, dict):
-            for key in raw_hotkeys.values():
-                _append_hk(key, True)
-        elif isinstance(raw_hotkeys, list):
-            for item in raw_hotkeys:
-                if isinstance(item, dict):
-                    _append_hk(item.get("key"), item.get("enabled", True))
-                elif isinstance(item, str):
-                    _append_hk(item, True)
+            raw_hotkeys = [k for k in raw_hotkeys.values() if isinstance(k, str)]
         elif isinstance(raw_hotkeys, str):
-            _append_hk(raw_hotkeys, True)
-        elif global_settings.get("f8_enabled", True):
-            _append_hk("f8", True)
-        global_settings["hotkeys"] = normalized_hotkeys
+            raw_hotkeys = [raw_hotkeys]
+        elif not isinstance(raw_hotkeys, list):
+            raw_hotkeys = ["f8"] if global_settings.get("f8_enabled", True) else []
 
         raw_hk_enabled = global_settings.get("hotkeys_enabled", True)
         hk_enabled = raw_hk_enabled if isinstance(raw_hk_enabled, bool) else True
@@ -531,7 +531,8 @@ class SettingsPage(QWidget):
         self.chk_hotkeys_enabled.blockSignals(True)
         self.chk_hotkeys_enabled.setChecked(hk_enabled)
         self.chk_hotkeys_enabled.blockSignals(False)
-        self.populate_hotkeys(normalized_hotkeys)
+        self.populate_hotkeys(raw_hotkeys)
+        global_settings["hotkeys"] = self._hotkeys
 
         def _set_checked(widget, value) -> None:
             widget.blockSignals(True)
@@ -589,5 +590,12 @@ class SettingsPage(QWidget):
             self.edit_scan_interval.setText(
                 self.edit_scan_interval.validator().fixup(self.edit_scan_interval.text())
             )
+
+    def set_running_locked(self, locked: bool) -> None:
+        """引擎运行期锁定不实时生效的扫描与鼠标速度参数，保留置顶/热键/悬浮窗等实时开关。"""
+        enabled = not locked
+        self.edit_scan_interval.setEnabled(enabled)
+        self.combo_move_speed.setEnabled(enabled)
+        self.combo_click_speed.setEnabled(enabled)
 
 

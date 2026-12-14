@@ -157,50 +157,52 @@ class StatusHandler(BaseHTTPRequestHandler):
         else:
             self.send_error(404)
     
-    def handle_screenshot(self):
-        """处理截图请求（短缓存 + 手机端限宽缩放 + 数据准备与发送分离，避免响应损坏）"""
+    @staticmethod
+    def _capture_jpeg() -> bytes:
+        try:
+            img = take_screenshot()
+            h, w = img.shape[:2]
+            if w > SCREENSHOT_MAX_WIDTH:
+                scale = SCREENSHOT_MAX_WIDTH / float(w)
+                new_h = max(1, int(round(h * scale)))
+                img = cv2.resize(
+                    img,
+                    (SCREENSHOT_MAX_WIDTH, new_h),
+                    interpolation=cv2.INTER_AREA,
+                )
+            success, buffer = cv2.imencode('.jpg', img, [cv2.IMWRITE_JPEG_QUALITY, 70])
+            if not success:
+                raise RuntimeError("JPEG编码失败")
+            return buffer.tobytes()
+        finally:
+            close_thread_sct()
+
+    def _get_screenshot_bytes(self) -> bytes:
         cache_lock = getattr(self.server, "_screenshot_cache_lock", None)
-        data = b""
-        if cache_lock is not None:
-            now = time.monotonic()
-            with cache_lock:
-                cached = getattr(self.server, "_screenshot_cache_bytes", b"")
-                cached_ts = getattr(self.server, "_screenshot_cache_ts", 0.0)
-                if cached and (now - cached_ts) < SCREENSHOT_CACHE_TTL_SEC:
-                    data = cached
+        if cache_lock is None:
+            return self._capture_jpeg()
 
-        if not data:
-            try:
-                # 先完成所有数据准备，再发送响应
-                try:
-                    img = take_screenshot()
-                    h, w = img.shape[:2]
-                    if w > SCREENSHOT_MAX_WIDTH:
-                        scale = SCREENSHOT_MAX_WIDTH / float(w)
-                        new_h = max(1, int(round(h * scale)))
-                        img = cv2.resize(
-                            img,
-                            (SCREENSHOT_MAX_WIDTH, new_h),
-                            interpolation=cv2.INTER_AREA,
-                        )
-                    success, buffer = cv2.imencode('.jpg', img, [cv2.IMWRITE_JPEG_QUALITY, 70])
-                    if not success:
-                        raise RuntimeError("JPEG编码失败")
-                    data = buffer.tobytes()
-                except Exception as e:
-                    # 数据准备阶段失败，此时还没发任何响应，可以安全发500
-                    self.send_response(500)
-                    self.send_header('Content-Type', 'text/plain; charset=utf-8')
-                    self.end_headers()
-                    self._safe_write(f"截图失败: {e}".encode('utf-8'))
-                    return
-            finally:
-                close_thread_sct()
+        # 等待者拿到锁后重新检查缓存，只有首个请求负责截图和编码。
+        with cache_lock:
+            cached = getattr(self.server, "_screenshot_cache_bytes", b"")
+            cached_ts = getattr(self.server, "_screenshot_cache_ts", 0.0)
+            if cached and time.monotonic() - cached_ts < SCREENSHOT_CACHE_TTL_SEC:
+                return cached
+            data = self._capture_jpeg()
+            self.server._screenshot_cache_bytes = data
+            self.server._screenshot_cache_ts = time.monotonic()
+            return data
 
-            if cache_lock is not None:
-                with cache_lock:
-                    self.server._screenshot_cache_bytes = data
-                    self.server._screenshot_cache_ts = time.monotonic()
+    def handle_screenshot(self):
+        """在缓存锁外发送响应，避免慢客户端阻塞其他截图请求。"""
+        try:
+            data = self._get_screenshot_bytes()
+        except Exception as e:
+            self.send_response(500)
+            self.send_header('Content-Type', 'text/plain; charset=utf-8')
+            self.end_headers()
+            self._safe_write(f"截图失败: {e}".encode('utf-8'))
+            return
 
         # 数据准备成功，发送200
         self.send_response(200)
@@ -303,18 +305,20 @@ def start_server(main_window, max_port_attempts: int = 10) -> tuple[HTTPServer, 
     else:
         raise RuntimeError(f"无法找到可用端口（已尝试 {start_port}-{start_port + max_port_attempts - 1}）")
 
-    # 每次启动随机生成访问令牌（不持久化; 必须在线程启动前赋值, 建立 happens-before）
-    server.token = secrets.token_urlsafe(9)
-
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
+    try:
+        # 每次启动随机生成访问令牌，必须在线程启动前赋值。
+        server.token = secrets.token_urlsafe(9)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+    except Exception:
+        # 已绑定端口，但服务循环尚未启动，不能调用会等待循环退出的 shutdown()。
+        server.server_close()
+        raise
     return server, thread, port
 
 
-def stop_server_async(server: HTTPServer, thread: threading.Thread = None) -> None:
-    """异步停止HTTP服务器（不阻塞UI线程）
-    thread参数预留，当前不使用（daemon线程会随进程自动退出）
-    """
+def stop_server_async(server: HTTPServer, thread: threading.Thread = None) -> threading.Thread:
+    """异步停止服务，返回关闭线程供界面检查端口释放进度。保留原 thread 参数。"""
     def _stop():
         if server:
             try:
@@ -329,3 +333,4 @@ def stop_server_async(server: HTTPServer, thread: threading.Thread = None) -> No
     # 在daemon线程中执行关闭，不阻塞调用方
     shutdown_thread = threading.Thread(target=_stop, daemon=True)
     shutdown_thread.start()
+    return shutdown_thread

@@ -8,7 +8,7 @@ import logging
 import math
 import os
 
-from PyQt6.QtCore import Qt, pyqtSignal, QPropertyAnimation, QEasingCurve, QTimer, QSize
+from PyQt6.QtCore import Qt, pyqtSignal, QPropertyAnimation, QEasingCurve, QTimer, QSize, QSignalBlocker
 from PyQt6.QtGui import QPixmap, QColor
 from PyQt6.QtWidgets import (
     QFrame, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
@@ -41,6 +41,21 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+def _read_region(value) -> tuple[int, int, int, int] | None:
+    """任务图片、单选和多选区域使用同一坐标规则。"""
+    if not isinstance(value, (list, tuple)) or len(value) != 4:
+        return None
+    if any(isinstance(v, bool) for v in value):
+        return None
+    try:
+        x, y, w, h = map(int, value)
+    except (ValueError, TypeError, OverflowError):
+        return None
+    if w <= 0 or h <= 0 or not all(-2147483648 <= v <= 2147483647 for v in (x, y, x + w - 1, y + h - 1)):
+        return None
+    return x, y, w, h
+
+
 class CollapsibleTaskCard(QFrame):
     """可折叠的任务配置卡片."""
 
@@ -54,6 +69,7 @@ class CollapsibleTaskCard(QFrame):
         self._image_path: str | None = None
         self._region: tuple[int, int, int, int] | None = None
         self._search_region: tuple[int, int, int, int] | None = None
+        self._invalid_search_region = None
         self._click_on_match = False
         self._multi_region = False
         self._regions: list[tuple[int, int, int, int]] = []
@@ -145,6 +161,9 @@ class CollapsibleTaskCard(QFrame):
             }}
             QPushButton:hover {{
                 background: {CLR_BTN_DANGER};
+            }}
+            QPushButton:disabled {{
+                background: transparent;
             }}
         """)
         self.btn_delete.clicked.connect(lambda: self.removed.emit(self))
@@ -443,6 +462,9 @@ class CollapsibleTaskCard(QFrame):
             QPushButton:hover {{
                 background: {CLR_CONTENT_BG};
             }}
+            QPushButton:disabled {{
+                background: transparent;
+            }}
         """)
         return btn
 
@@ -504,7 +526,9 @@ class CollapsibleTaskCard(QFrame):
         anim.setStartValue(min(start_h, target_h))
         anim.setEndValue(target_h)
         anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-        anim.finished.connect(lambda: self.content_widget.setMaximumHeight(16777215))
+        anim.finished.connect(
+            lambda: self.content_widget.setMaximumHeight(16777215) if self._expanded else None
+        )
         anim.start(QPropertyAnimation.DeletionPolicy.DeleteWhenStopped)
         self._fold_anim = anim
 
@@ -524,12 +548,20 @@ class CollapsibleTaskCard(QFrame):
         anim.setStartValue(cur_h)
         anim.setEndValue(0)
         anim.setEasingCurve(QEasingCurve.Type.InCubic)
-        anim.finished.connect(lambda: self.content_widget.setVisible(False))
+        anim.finished.connect(
+            lambda: self.content_widget.setVisible(False) if not self._expanded else None
+        )
         anim.start(QPropertyAnimation.DeletionPolicy.DeleteWhenStopped)
         self._fold_anim = anim
 
     def set_collapsed(self, collapsed: bool) -> None:
         """外部设置初始折叠状态（无动画）."""
+        try:
+            if self._fold_anim is not None and self._fold_anim.state() == QPropertyAnimation.State.Running:
+                self._fold_anim.stop()
+        except RuntimeError:
+            pass
+        self._fold_anim = None
         if collapsed:
             self._expanded = False
             self.btn_arrow.set_icon("chevron-right")
@@ -599,66 +631,33 @@ class CollapsibleTaskCard(QFrame):
         self._update_image_warning()
 
     def _on_click_on_match_changed(self, checked: bool) -> None:
-        if checked:
-            self._click_on_match = True
-            self._multi_region = False
-            self.chk_multi_region.blockSignals(True)
-            self.chk_multi_region.setChecked(False)
-            self.chk_multi_region.blockSignals(False)
-            # 更新 UI
-            self.btn_region.setText("设定")
-            self.btn_region.setDisabled(True)
-            self.label_region.setText("跟随识别图")
-            self.label_region.setStyleSheet(
-                f"color: {CLR_BTN_PRIMARY}; font-weight: bold; font-size: 12px;"
-            )
-        else:
-            # 取消勾选：恢复手动设定区域模式（与 _on_multi_region_changed 的 False 分支对齐）
-            self._click_on_match = False
-            self.btn_region.setDisabled(False)
-            self.btn_region.setText("设定")
-            if self._region:
-                x, y, w, h = self._region
-                self.label_region.setText(f"{x},{y}  {w}×{h}")
-                self.label_region.setStyleSheet(
-                    f"color: {CLR_TEXT_MAIN}; font-weight: bold; font-size: 12px;"
-                )
-            else:
-                self.label_region.setText("未设定")
-                self.label_region.setStyleSheet(f"color: {CLR_TEXT_SUB}; font-size: 12px;")
+        self._set_region_mode(checked, False)
 
     def _on_multi_region_changed(self, checked: bool) -> None:
-        if checked:
-            self._multi_region = True
-            self._click_on_match = False
-            self.chk_click_on_match.blockSignals(True)
-            self.chk_click_on_match.setChecked(False)
-            self.chk_click_on_match.blockSignals(False)
-            # 更新 UI
-            self.btn_region.setText("框选")
-            self.btn_region.setDisabled(False)
+        self._set_region_mode(False, checked)
+
+    def _set_region_mode(self, follow: bool, multi: bool) -> None:
+        """手动切换和载入配置使用同一套互斥与显示规则。"""
+        self._click_on_match = follow
+        self._multi_region = multi and not follow
+        with QSignalBlocker(self.chk_click_on_match), QSignalBlocker(self.chk_multi_region):
+            self.chk_click_on_match.setChecked(follow)
+            self.chk_multi_region.setChecked(self._multi_region)
+        self.btn_region.setText("框选" if self._multi_region else "设定")
+        self.btn_region.setEnabled(not follow and self.chk_click_on_match.isEnabled())
+        text = "未设定"
+        color = CLR_TEXT_SUB
+        if follow:
+            text, color = "跟随识别图", CLR_BTN_PRIMARY
+        elif self._multi_region:
             if self._regions:
-                self.label_region.setText(f"{len(self._regions)} 个区域")
-                self.label_region.setStyleSheet(
-                    f"color: {CLR_TEXT_MAIN}; font-weight: bold; font-size: 12px;"
-                )
-            else:
-                self.label_region.setText("未设定")
-                self.label_region.setStyleSheet(f"color: {CLR_TEXT_SUB}; font-size: 12px;")
-        else:
-            self._multi_region = False
-            # 恢复单区域模式 UI
-            self.btn_region.setText("设定")
-            self.btn_region.setDisabled(False)
-            if self._region:
-                x, y, w, h = self._region
-                self.label_region.setText(f"{x},{y}  {w}×{h}")
-                self.label_region.setStyleSheet(
-                    f"color: {CLR_TEXT_MAIN}; font-weight: bold; font-size: 12px;"
-                )
-            else:
-                self.label_region.setText("未设定")
-                self.label_region.setStyleSheet(f"color: {CLR_TEXT_SUB}; font-size: 12px;")
+                text, color = f"{len(self._regions)} 个区域", CLR_TEXT_MAIN
+        elif self._region:
+            x, y, w, h = self._region
+            text, color = f"{x},{y}  {w}×{h}", CLR_TEXT_MAIN
+        self.label_region.setText(text)
+        weight = "normal" if color == CLR_TEXT_SUB else "bold"
+        self.label_region.setStyleSheet(f"color: {color}; font-weight: {weight}; font-size: 12px;")
 
     def _on_click_mode_changed(self, text: str) -> None:
         if text == "单击":
@@ -712,23 +711,13 @@ class CollapsibleTaskCard(QFrame):
         finally:
             if main_win and state and hasattr(main_win, "restore_after_selection"):
                 main_win.restore_after_selection(state)
+        if not result:
+            return  # Esc 取消时保留已有区域
         if self._multi_region:
-            if result:  # 非空列表
-                self._regions = result
-                self.label_region.setText(f"{len(result)} 个区域")
-                self.label_region.setStyleSheet(
-                    f"color: {CLR_TEXT_MAIN}; font-weight: bold; font-size: 12px;"
-                )
-            # result 为 None 时不清空已有 _regions (用户按了 Esc 取消本次)
+            self._regions = result
         else:
-            if result is not None:
-                x, y, w, h = result
-                self._region = (x, y, w, h)
-                self.label_region.setText(f"{x},{y}  {w}×{h}")
-                self.label_region.setStyleSheet(
-                    f"color: {CLR_TEXT_MAIN}; font-weight: bold; font-size: 12px;"
-                )
-            # Esc 取消时保留已有区域，与多选模式行为对齐（task_card.py 多选分支注释）
+            self._region = result
+        self._set_region_mode(False, self._multi_region)
 
     def _validate_delay(self) -> None:
         for edit in (self.edit_delay_min, self.edit_delay_max):
@@ -765,7 +754,7 @@ class CollapsibleTaskCard(QFrame):
     # ---- 图片路径有效性检查 ----
 
     def _update_image_warning(self) -> None:
-        if self._image_path and not os.path.exists(self._image_path):
+        if self._image_path and not os.path.isfile(self._image_path):
             self.img_preview.setPixmap(QPixmap())
             self.img_preview.setText("图片文件已丢失")
             self.img_preview.setStyleSheet(
@@ -776,7 +765,7 @@ class CollapsibleTaskCard(QFrame):
 
     def check_image_exists(self) -> bool:
         """检查图片文件是否存在, 若不存在则更新预览提示."""
-        if self._image_path and not os.path.exists(self._image_path):
+        if self._image_path and not os.path.isfile(self._image_path):
             self._update_image_warning()
             return False
         return True
@@ -823,76 +812,9 @@ class CollapsibleTaskCard(QFrame):
     # ---- 名称校验 ----
 
     def _validate_name(self) -> None:
-        """校验名称：不能为空，不能与其他卡片重名."""
-        text = self.name_edit.text().strip()
         main_win = self._find_main_window()
-
-        if not text:
-            # 空名称 → 自动生成唯一名称
-            if main_win:
-                new_name = main_win._next_task_name()
-                if self._last_valid_name and self._last_valid_name != new_name:
-                    if hasattr(main_win, "on_task_renamed"):
-                        main_win.on_task_renamed(self._last_valid_name, new_name)
-                self.name_edit.setText(new_name)
-                self._last_valid_name = new_name
-            self._name_has_error = False
-            self._set_name_normal_style()
-            self._clear_sibling_errors(main_win)
-            if main_win:
-                main_win._refresh_stop_task_combo()  # 名称变更后同步条件一下拉框
-            return
-
-        if main_win:
-            my_name = text
-            duplicates = [
-                c for c in main_win._task_cards
-                if c is not self and c.name_edit.text().strip() == my_name
-            ]
-            if duplicates:
-                self._name_has_error = True
-                self._set_name_error_style()
-                # 同时标红所有同名的兄弟卡片
-                for c in duplicates:
-                    c._name_has_error = True
-                    c._set_name_error_style()
-                return
-
-            # 校验通过 → 先迁移自身旧名数据腾出键位，再恢复同名兄弟卡片并迁移其数据 (BUG-04 细节闭环)
-            self._name_has_error = False
-            if self._last_valid_name and self._last_valid_name != my_name:
-                if hasattr(main_win, "on_task_renamed"):
-                    main_win.on_task_renamed(self._last_valid_name, my_name)
-            self._last_valid_name = my_name
-            self._clear_sibling_errors(main_win)
-
-        self._set_name_normal_style()
-        if main_win:
-            main_win._refresh_stop_task_combo()  # 名称变更后同步条件一下拉框
-
-    def _clear_sibling_errors(self, main_win) -> None:
-        """恢复所有与自己不同名且确实不再重复的兄弟卡片样式."""
-        if not main_win:
-            return
-        my_name = self.name_edit.text().strip()
-        for c in main_win._task_cards:
-            if c is self:
-                continue
-            other_name = c.name_edit.text().strip()
-            # 只恢复确实不再重复的兄弟
-            if other_name and other_name != my_name:
-                has_other_dup = any(
-                    x is not c and x.name_edit.text().strip() == other_name
-                    for x in main_win._task_cards
-                )
-                if not has_other_dup:
-                    c._name_has_error = False
-                    c._set_name_normal_style()
-                    # 补齐失步保护：当兄弟卡片解除重名错误恢复合法时，同步更新其有效名并迁移数据 (BUG-04)
-                    if c._last_valid_name and c._last_valid_name != other_name:
-                        if hasattr(main_win, "on_task_renamed"):
-                            main_win.on_task_renamed(c._last_valid_name, other_name)
-                        c._last_valid_name = other_name
+        if main_win and not self._is_deleting:
+            main_win._validate_task_names()
 
     def _find_main_window(self):
         """向上遍历 parent 链找到 MainWindow."""
@@ -959,6 +881,9 @@ class CollapsibleTaskCard(QFrame):
 
     def _on_test_match(self) -> None:
         """单任务「测试识别」执行与全屏高亮反馈 (FEAT-02)."""
+        if self.has_invalid_roi():
+            self._set_test_btn_warning("范围无效")
+            return
         if getattr(self, "_is_testing", False):
             return
         self._is_testing = True
@@ -1054,17 +979,35 @@ class CollapsibleTaskCard(QFrame):
             if main_win and state and hasattr(main_win, "restore_after_selection"):
                 main_win.restore_after_selection(state)
         if result is not None:
-            x, y, w, h = result
-            self._search_region = (x, y, w, h)
-            self.label_roi.setText(f"({x}, {y}) {w}×{h}")
-            self.label_roi.setStyleSheet(
-                f"color: {CLR_BTN_PRIMARY}; font-weight: bold; font-size: 12px;"
-            )
-            self.btn_roi_reset.setVisible(True)
+            self._apply_roi(result)
+
+    def has_invalid_roi(self) -> bool:
+        return self._invalid_search_region is not None
+
+    def _apply_roi(self, raw) -> None:
+        if raw is None:
+            self._on_reset_roi()
+            return
+        self._search_region = _read_region(raw)
+        self.btn_roi_reset.setVisible(True)
+        if self._search_region is None:
+            # 无效范围必须保留到用户手动修复，不能在下次保存后变为全屏。
+            self._invalid_search_region = raw
+            self.label_roi.setText("范围无效")
+            self.label_roi.setToolTip("请重新框选识别范围，或点重置改用全屏识别。")
+            self.label_roi.setStyleSheet(f"color: {CLR_BTN_DANGER}; font-size: 12px;")
+            return
+        self._invalid_search_region = None
+        x, y, w, h = self._search_region
+        self.label_roi.setToolTip("")
+        self.label_roi.setText(f"({x}, {y}) {w}×{h}")
+        self.label_roi.setStyleSheet(f"color: {CLR_BTN_PRIMARY}; font-weight: bold; font-size: 12px;")
 
     def _on_reset_roi(self) -> None:
         """重置识别范围为全屏识别."""
+        self._invalid_search_region = None
         self._search_region = None
+        self.label_roi.setToolTip("")
         self.label_roi.setText("全屏识别")
         self.label_roi.setStyleSheet(f"color: {CLR_TEXT_SUB}; font-size: 12px;")
         self.btn_roi_reset.setVisible(False)
@@ -1073,25 +1016,21 @@ class CollapsibleTaskCard(QFrame):
 
     def validate_inputs(self) -> None:
         """任务卡片延迟与冷却输入框回填与归一化 (FEAT-06)."""
-        for edit in (self.edit_delay_min, self.edit_delay_max, self.edit_cooldown_min, self.edit_cooldown_max):
-            if edit.validator():
-                edit.setText(edit.validator().fixup(edit.text()))
         self._validate_delay()
         self._validate_cooldown()
         self._on_click_mode_editing_finished()
 
     # ---- 配置完备性 ----
 
-    def is_configured(self) -> bool:
-        """任务是否配置完整: 已勾选启用 + 有图片 + 有区域(或勾选了跟随识别图)."""
-        if not self.chk_enabled.isChecked():
+    def is_configured(self, *, require_enabled: bool = True) -> bool:
+        """启动检查与未启用任务提示共用相同标准。"""
+        if (require_enabled and not self.chk_enabled.isChecked()) or self.has_invalid_roi():
             return False
-        has_image = bool(self._image_path and os.path.isfile(self._image_path))
+        if not self._image_path or not os.path.isfile(self._image_path):
+            return False
         if self._click_on_match:
-            return has_image
-        if self._multi_region:
-            return has_image and len(self._regions) > 0
-        return has_image and self._region is not None
+            return True
+        return bool(self._regions) if self._multi_region else self._region is not None
 
     # ---- 序列化 ----
 
@@ -1102,7 +1041,7 @@ class CollapsibleTaskCard(QFrame):
             "enabled": self.chk_enabled.isChecked(),
             "image_path": self._image_path or "",
             "threshold": self.slider.value(),
-            "search_region": list(self._search_region) if self._search_region else None,
+            "search_region": list(self._search_region) if self._search_region else self._invalid_search_region,
             "region": list(self._region) if self._region else None,
             "click_on_match": self._click_on_match,
             "multi_region": self._multi_region,
@@ -1121,6 +1060,7 @@ class CollapsibleTaskCard(QFrame):
         clean_name = raw_name.strip() if isinstance(raw_name, str) else ""
         self.name_edit.setText(clean_name)
         self._last_valid_name = clean_name
+        self._name_has_error = False
         raw_en = data.get("enabled", True)
         enabled = raw_en if isinstance(raw_en, bool) else (True if raw_en is None else bool(raw_en))
         self.chk_enabled.setChecked(enabled)
@@ -1137,7 +1077,7 @@ class CollapsibleTaskCard(QFrame):
                 "border-radius: 6px;"
             )
             self.img_preview.setToolTip("")
-        elif not os.path.exists(img_path):
+        elif not os.path.isfile(img_path):
             self._update_image_warning()
         else:
             pixmap = QPixmap(img_path)
@@ -1170,48 +1110,13 @@ class CollapsibleTaskCard(QFrame):
                 pass
         self.slider.setValue(th_val)
 
-        sr = data.get("search_region")
-        if sr and isinstance(sr, (list, tuple)) and len(sr) == 4:
-            try:
-                x, y, w, h = [int(v) for v in sr]
-                if w > 0 and h > 0:
-                    self._search_region = (x, y, w, h)
-                    self.label_roi.setText(f"({x}, {y}) {w}×{h}")
-                    self.label_roi.setStyleSheet(
-                        f"color: {CLR_BTN_PRIMARY}; font-weight: bold; font-size: 12px;"
-                    )
-                    self.btn_roi_reset.setVisible(True)
-                else:
-                    self._on_reset_roi()
-            except Exception:
-                self._on_reset_roi()
-        else:
-            self._on_reset_roi()
-        region = data.get("region")
-        if region and isinstance(region, (list, tuple)) and len(region) == 4:
-            try:
-                x, y, w, h = [int(v) for v in region]
-                if w > 0 and h > 0:
-                    self._region = (x, y, w, h)
-                    self.label_region.setText(f"{x},{y}  {w}×{h}")
-                    self.label_region.setStyleSheet(
-                        f"color: {CLR_TEXT_MAIN}; font-weight: bold; font-size: 12px;"
-                    )
-                else:
-                    self._region = None
-                    if not data.get("multi_region", False):
-                        self.label_region.setText("未设定")
-                        self.label_region.setStyleSheet(f"color: {CLR_TEXT_SUB}; font-size: 12px;")
-            except (ValueError, TypeError):
-                self._region = None
-                if not data.get("multi_region", False):
-                    self.label_region.setText("未设定")
-                    self.label_region.setStyleSheet(f"color: {CLR_TEXT_SUB}; font-size: 12px;")
-        else:
-            self._region = None
-            if not data.get("multi_region", False):
-                self.label_region.setText("未设定")
-                self.label_region.setStyleSheet(f"color: {CLR_TEXT_SUB}; font-size: 12px;")
+        self._apply_roi(data.get("search_region"))
+        self._region = _read_region(data.get("region"))
+        raw_regions = data.get("regions")
+        self._regions = (
+            [region for raw in raw_regions if (region := _read_region(raw)) is not None]
+            if isinstance(raw_regions, (list, tuple)) else []
+        )
 
         d_min = data.get("delay_min")
         if d_min is None:
@@ -1230,49 +1135,12 @@ class CollapsibleTaskCard(QFrame):
         self.edit_cooldown_min.setText(str(0 if c_min is None else c_min))
         self.edit_cooldown_max.setText(str(0 if c_max is None else c_max))
 
-        want_click_on_match = bool(data.get("click_on_match", False))
-        want_multi_region = bool(data.get("multi_region", False)) and not want_click_on_match
-        if want_click_on_match:
-            self.chk_click_on_match.setChecked(True)
-        else:
-            if self.chk_click_on_match.isChecked():
-                self.chk_click_on_match.setChecked(False)
-            self._click_on_match = False
-
-        if want_multi_region:
-            self._multi_region = True
-            self.chk_multi_region.setChecked(True)
-            self.btn_region.setText("框选")
-        else:
-            if self.chk_multi_region.isChecked():
-                self.chk_multi_region.setChecked(False)
-            self._multi_region = False
-            if not want_click_on_match:
-                self.btn_region.setText("设定")
-                self.btn_region.setDisabled(False)
-        raw_regions = data.get("regions") or []
-        if isinstance(raw_regions, (list, tuple)):
-            valid_regs = []
-            for r in raw_regions:
-                if isinstance(r, (list, tuple)) and len(r) == 4:
-                    try:
-                        rx, ry, rw, rh = [int(v) for v in r]
-                        if rw > 0 and rh > 0:
-                            valid_regs.append((rx, ry, rw, rh))
-                    except (ValueError, TypeError):
-                        pass
-            self._regions = valid_regs
-            if self._multi_region and self._regions:
-                self.label_region.setText(f"{len(self._regions)} 个区域")
-                self.label_region.setStyleSheet(
-                    f"color: {CLR_TEXT_MAIN}; font-weight: bold; font-size: 12px;"
-                )
+        self._set_region_mode(bool(data.get("click_on_match")), bool(data.get("multi_region")))
 
         # 向后兼容: 旧配置 click_mode → click_count
         click_count = data.get("click_count")
         if click_count is None:
-            old_mode = data.get("click_mode", "single")
-            click_count = {"single": 1, "double": 2}.get(old_mode, 1)
+            click_count = 2 if data.get("click_mode") == "double" else 1
         if click_count == 1:
             self.combo_click_mode.setCurrentText("单击")
         elif click_count == 2:

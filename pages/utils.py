@@ -4,17 +4,18 @@ pages 共享辅助函数 (pages/utils.py)
 
 import logging
 import os
+import re
 import time
 
 import cv2
 import mss
-import numpy as np
 from PyQt6.QtGui import QColor, QIntValidator
 from PyQt6.QtWidgets import (
     QApplication, QComboBox, QFrame, QGraphicsDropShadowEffect,
     QLabel, QSlider, QVBoxLayout,
 )
 
+import image_engine
 import overlay_selector
 from config_manager import _write_bytes_atomic
 from styles.colors import CLR_CARD_BG, CLR_CARD_BORDER, CLR_TEXT_MAIN
@@ -30,6 +31,59 @@ def safe_int(value, default: int = 0) -> int:
         return int(value)
     except (ValueError, TypeError, OverflowError):
         return default
+
+
+def deduplicate_task_name(
+    raw_name: object,
+    existing_names: set[str],
+    *,
+    force_increment: bool = False,
+) -> str:
+    """按现有任务名集合生成不冲突名称；已有 (N) 后缀时平滑递增而非嵌套叠加。"""
+    clean = raw_name.strip() if isinstance(raw_name, str) else ""
+    if not clean:
+        if force_increment:
+            n = 2
+            while f"任务({n})" in existing_names:
+                n += 1
+            return f"任务({n})"
+        idx = len(existing_names) + 1
+        while f"任务{idx}" in existing_names:
+            idx += 1
+        return f"任务{idx}"
+
+    if not force_increment and clean not in existing_names:
+        return clean
+
+    base = re.sub(r"\(\d+\)$", "", clean).strip() or "任务"
+    n = 2
+    while f"{base}({n})" in existing_names:
+        n += 1
+    return f"{base}({n})"
+
+
+def assign_task_names(items: list[dict], existing_names: set[str]) -> dict[str, str]:
+    """批量命名时预留后续原名，避免停止条件改绑到先生成的同名任务。"""
+    originals = [
+        item["name"].strip() if isinstance(item.get("name"), str) else ""
+        for item in items
+    ]
+    occupied = existing_names.union(filter(None, originals))
+    assigned: dict[str, str] = {}
+    for i, (item, original) in enumerate(zip(items, originals), len(existing_names) + 1):
+        if not original:
+            while f"任务{i}" in occupied:
+                i += 1
+            name = f"任务{i}"
+        elif original in existing_names or original in assigned:
+            name = deduplicate_task_name(original, occupied, force_increment=True)
+        else:
+            name = original
+        item["name"] = name
+        occupied.add(name)
+        if original:
+            assigned.setdefault(original, name)
+    return assigned
 
 
 class NoWheelComboBox(QComboBox):
@@ -150,11 +204,7 @@ def capture_screen_region_image(
                 try:
                     with mss.mss() as sct:
                         monitor = {"top": y, "left": x, "width": w, "height": h}
-                        sct_img = sct.grab(monitor)
-                        bgra = np.frombuffer(sct_img.bgra, dtype=np.uint8).reshape(
-                            sct_img.height, sct_img.width, 4
-                        )
-                        img = cv2.cvtColor(bgra, cv2.COLOR_BGRA2BGR)
+                        img = image_engine.screenshot_to_bgr(sct.grab(monitor))
                 except Exception as e:
                     logger.error(f"截图捕获失败: {e}")
     finally:
@@ -166,11 +216,11 @@ def capture_screen_region_image(
 
     timestamp = int(time.time() * 1000)
     save_path = os.path.join(save_dir, f"{filename_prefix}_{timestamp}.png")
-    success, encoded = cv2.imencode(".png", img)
-    if not success:
-        logger.error("截图编码失败")
-        return None
     try:
+        success, encoded = cv2.imencode(".png", img)
+        if not success:
+            logger.error("截图编码失败")
+            return None
         _write_bytes_atomic(save_path, encoded.tobytes())
     except Exception as e:
         logger.error(f"保存截图失败: {e}")

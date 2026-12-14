@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from PyQt6.QtCore import Qt, QRectF
+from PyQt6.QtCore import Qt, QRect, QRectF
 from PyQt6.QtGui import QColor, QFont, QPainter, QPen
 from PyQt6.QtWidgets import QApplication, QWidget
 
@@ -40,7 +40,7 @@ class MatchHighlightOverlay(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, False)
 
         primary_screen = QApplication.primaryScreen()
-        screen = primary_screen.geometry()
+        screen = primary_screen.geometry() if primary_screen is not None else QRect(0, 0, 1920, 1080)
         dpr = primary_screen.devicePixelRatio() if primary_screen is not None else self.devicePixelRatioF()
         ratio = float(dpr) if dpr and dpr > 0 else 1.0
         lx, ly = int(self._rx / ratio), int(self._ry / ratio)

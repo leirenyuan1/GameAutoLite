@@ -14,6 +14,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
 )
 
+from hotkey_manager import HOTKEY_MODIFIERS, format_hotkey, normalize_hotkey
 from styles.colors import (
     CLR_BTN_PRIMARY,
     CLR_CARD_BG,
@@ -89,7 +90,6 @@ _KEY_MAP = {
     Qt.Key.Key_8: "8",
     Qt.Key.Key_9: "9",
 }
-_MODIFIERS = {"ctrl", "shift", "alt", "win"}
 
 
 class HotkeyCaptureDialog(QDialog):
@@ -110,7 +110,7 @@ class HotkeyCaptureDialog(QDialog):
             }}
             {get_tooltip_qss()}
         """)
-        self._existing_keys = [k.lower() for k in (existing_keys or []) if isinstance(k, str)]
+        self._existing_keys = {normalize_hotkey(k) for k in (existing_keys or []) if isinstance(k, str)}
         self._captured_keys: set[str] = set()
         self._hotkey_string: str = ""
         self._releasing_combo: bool = False
@@ -201,8 +201,8 @@ class HotkeyCaptureDialog(QDialog):
             return
         self._releasing_combo = False
         self._captured_keys.add(key)
-        if not self._is_modifier(key):
-            self._lock_hotkey()  # 按下非修饰主键时立即锁定最新组合
+        if any(not self._is_modifier(k) for k in self._captured_keys):
+            self._lock_hotkey()  # 当前组合含非修饰主键时立即锁定完整组合
         self._label_error.setText("")
         self._refresh_capture_state()
 
@@ -212,9 +212,8 @@ class HotkeyCaptureDialog(QDialog):
         key = self._translate_key(event)
         if not key:
             return
-        if not self._is_modifier(key):
-            self._lock_hotkey()
-            self._releasing_combo = True  # 标记刚松开主键、正在抬起修饰键的过程中
+        if any(not self._is_modifier(k) for k in self._captured_keys):
+            self._releasing_combo = True  # 组合键抬起过程中（无论先松修饰键还是主键）保持锁定结果不丢失
         self._captured_keys.discard(key)
         if not self._captured_keys:
             self._releasing_combo = False
@@ -233,18 +232,17 @@ class HotkeyCaptureDialog(QDialog):
 
     def _is_modifier(self, key: str) -> bool:
         """检查是否为修饰键。"""
-        return key.lower() in _MODIFIERS
+        return key.lower() in HOTKEY_MODIFIERS
 
     def _refresh_capture_state(self) -> None:
-        """闭环状态机：兼顾组合键抬手防闪灰 (PRE-05) 与单按修饰键松开恢复原值 (BUG-17)."""
+        """闭环状态机：兼顾组合键任意顺序抬手防丢键/防闪灰与单按修饰键松开恢复原值."""
         has_non_mod = any(not self._is_modifier(k) for k in self._captured_keys)
         if self._captured_keys:
-            if not has_non_mod and self._releasing_combo and self._hotkey_string:
+            if self._releasing_combo and self._hotkey_string:
                 self._label_display.setText(self._hotkey_string.upper())
                 self._btn_confirm.setEnabled(True)
             else:
-                parts = sorted(self._captured_keys, key=lambda k: (k not in _MODIFIERS, k))
-                self._label_display.setText("+".join(parts).upper())
+                self._label_display.setText(format_hotkey(self._captured_keys).upper())
                 self._btn_confirm.setEnabled(has_non_mod)
         elif self._hotkey_string:
             self._label_display.setText(self._hotkey_string.upper())
@@ -256,14 +254,12 @@ class HotkeyCaptureDialog(QDialog):
     def _lock_hotkey(self) -> None:
         """锁定当前键组合为最终快捷键。"""
         if self._captured_keys:
-            # 使用与 _refresh_capture_state 一致的排序：修饰键优先，其余按字母序
-            parts = sorted(self._captured_keys, key=lambda k: (k not in _MODIFIERS, k))
-            # 显式转小写：虽然 _KEY_MAP 值全是小写，但防御性编程避免扩展时引入大小写 bug
-            self._hotkey_string = "+".join(p.lower() for p in parts)
+            self._hotkey_string = format_hotkey(self._captured_keys)
 
     def _on_confirm(self) -> None:
         """点击确定时校验。"""
-        if self._captured_keys and any(not self._is_modifier(k) for k in self._captured_keys):
+        if (self._captured_keys and not self._releasing_combo
+                and any(not self._is_modifier(k) for k in self._captured_keys)):
             self._lock_hotkey()
         if not self._hotkey_string or self._is_only_modifiers(self._hotkey_string):
             self._show_error("请输入有效的按键组合")
@@ -284,4 +280,4 @@ class HotkeyCaptureDialog(QDialog):
     def _is_only_modifiers(self, key_str: str) -> bool:
         """检查是否仅包含修饰键。"""
         parts = {p.strip().lower() for p in key_str.split("+")}
-        return parts.issubset(_MODIFIERS)
+        return parts.issubset(HOTKEY_MODIFIERS)

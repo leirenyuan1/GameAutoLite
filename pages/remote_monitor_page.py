@@ -27,6 +27,9 @@ class RemoteMonitorPage(QWidget):
         self._main_win = main_win
         self._server = None
         self._thread = None
+        self._shutdown_thread = None
+        self._shutdown_timer = QTimer(self)
+        self._shutdown_timer.timeout.connect(self._check_shutdown)
         self._port = None
         self._token = None  # 本次服务启动的访问令牌（每次启动随机, 不持久化）
         self._current_url = ""  # 真实 URL 缓存 (BUG-13)
@@ -197,33 +200,53 @@ class RemoteMonitorPage(QWidget):
         self.chk_toggle.clicked.connect(self._toggle_service)
 
     def _toggle_service(self):
-        """切换服务启停"""
-        if self._server is None:
-            # 启动服务
-            try:
-                from remote_server import start_server
-                self._server, self._thread, self._port = start_server(self._main_win)
-                self._token = self._server.token
-                self._main_win._remote_server = self._server
-                self._main_win._remote_thread = self._thread
-                self._update_ui_running()
-            except Exception as e:
-                msg = self._main_win._styled_msgbox()
-                msg.setWindowTitle("远程监控服务启动失败")
-                msg.setText(str(e))
-                self._main_win._exec_msgbox_centered(msg)
-                self.chk_toggle.setChecked(False)
-        else:
-            # 停止服务（异步，不阻塞UI线程）
+        """切换服务启停，旧服务关闭期间不接受新的启动请求。"""
+        if self._shutdown_thread is not None:
+            self.chk_toggle.setChecked(False)
+            return
+        if self._server is not None:
+            self._stop_service()
+            return
+
+        try:
+            from remote_server import start_server
+            self._server, self._thread, self._port = start_server(self._main_win)
+            self._token = self._server.token
+            self._main_win._remote_server = self._server
+            self._main_win._remote_thread = self._thread
+            self._update_ui_running()
+        except Exception as e:
+            # 界面初始化也可能在服务线程启动后失败，先回收服务再提示。
+            self._stop_service()
+            msg = self._main_win._styled_msgbox()
+            msg.setWindowTitle("远程监控服务启动失败")
+            msg.setText(str(e))
+            self._main_win._exec_msgbox_centered(msg)
+
+    def _stop_service(self):
+        if self._server is not None:
             from remote_server import stop_server_async
-            stop_server_async(self._server, self._thread)
-            self._server = None
-            self._thread = None
-            self._port = None
-            self._token = None
-            self._main_win._remote_server = None
-            self._main_win._remote_thread = None
-            self._update_ui_stopped()
+            self._shutdown_thread = stop_server_async(self._server, self._thread)
+            self.chk_toggle.setEnabled(False)
+            self.chk_toggle.setText("正在关闭远程监控…")
+            self._shutdown_timer.start(50)
+        self._server = None
+        self._thread = None
+        self._port = None
+        self._token = None
+        self._main_win._remote_server = None
+        self._main_win._remote_thread = None
+        self.chk_toggle.setChecked(False)
+        self._update_ui_stopped()
+
+    def _check_shutdown(self):
+        """仅在主线程检查关闭进度，不等待或阻塞界面。"""
+        if self._shutdown_thread is not None and self._shutdown_thread.is_alive():
+            return
+        self._shutdown_timer.stop()
+        self._shutdown_thread = None
+        self.chk_toggle.setText("启用远程监控")
+        self.chk_toggle.setEnabled(True)
 
     def _update_ui_running(self):
         """更新UI为运行状态（支持多网卡自适应下拉与单网卡纯文本展示）"""
@@ -244,7 +267,7 @@ class RemoteMonitorPage(QWidget):
             self.hint_label.setStyleSheet("color: #EF5350; font-size: 12px;")
             self.label_ip.setText("127.0.0.1（本机）")
             self.label_ip.show()
-            self._current_url = ""
+            self._set_access_url("")
             return
         
         if len(ips) == 1:
@@ -262,11 +285,7 @@ class RemoteMonitorPage(QWidget):
             self.combo_ip.show()
             ip = ips[0]
 
-        # 访问令牌以 URL fragment 携带（不进 query/日志）, 扫码即自动登录
-        url = f"http://{ip}:{self._port}/#tk={self._token}"
-        self._current_url = url
-        self.label_url.setText(url)
-        self._update_qrcode(url)
+        self._on_ip_selected(ip)
         self.qrcode_widget.show()
         self.url_widget.show()
         self.hint_label.hide()
@@ -275,14 +294,22 @@ class RemoteMonitorPage(QWidget):
         """用户切换多网卡下拉项时同步更新 URL 与二维码"""
         if not ip or not self._port or not self._server:
             return
-        url = f"http://{ip}:{self._port}/#tk={self._token}"
+        # 访问令牌以 URL fragment 携带（不进 query/日志），扫码即自动登录。
+        self._set_access_url(f"http://{ip}:{self._port}/#tk={self._token}")
+
+    def _set_access_url(self, url: str):
+        self._copy_btn_timer.stop()
+        self._restore_copy_btn()
         self._current_url = url
         self.label_url.setText(url)
-        self._update_qrcode(url)
+        if url:
+            self._update_qrcode(url)
+        else:
+            self.qrcode_label.clear()
 
     def _update_ui_stopped(self):
         """更新UI为停止状态"""
-        self._current_url = ""
+        self._set_access_url("")
         self.combo_ip.hide()
         self.combo_ip.blockSignals(True)
         self.combo_ip.clear()

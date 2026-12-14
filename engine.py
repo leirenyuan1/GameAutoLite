@@ -15,6 +15,27 @@ import mouse_controller
 logger = logging.getLogger(__name__)
 
 
+class _DeadlineStopEvent:
+    """让鼠标已有的停止检查和等待同时响应手动停止和运行期限。"""
+
+    def __init__(self, event: threading.Event, deadline: float):
+        self._event = event
+        self._deadline = deadline
+
+    def set(self) -> None:
+        self._event.set()
+
+    def is_set(self) -> bool:
+        return self._event.is_set() or time.monotonic() >= self._deadline
+
+    def wait(self, timeout: float | None = None) -> bool:
+        remaining = self._deadline - time.monotonic()
+        if remaining <= 0:
+            return True
+        wait_sec = remaining if timeout is None else min(timeout, remaining)
+        return self._event.wait(timeout=wait_sec) or self.is_set()
+
+
 class EngineThread(QThread):
     """引擎调度线程：循环截图 → 匹配 → 点击。"""
 
@@ -42,6 +63,13 @@ class EngineThread(QThread):
         self._last_state_key: tuple | None = None
         self.final_stats_delta: dict = {}
         self.final_partial_clicks: dict | None = None
+        self.failure_reason: str = ""
+
+    def _get_template(self, path: str):
+        """停止图和任务共用本轮缓存，包括解码失败的 None。"""
+        if path not in self._template_cache:
+            self._template_cache[path] = image_engine.load_template(path)
+        return self._template_cache[path]
 
     def _emit_status(self, text: str) -> None:
         """相同状态文本不重复 emit 信号，防止高频重绘 (BUG-10)."""
@@ -124,7 +152,7 @@ class EngineThread(QThread):
         now_mono = time.monotonic()
         if cond2.get("enabled"):
             limit_min = self._safe_positive_float(cond2.get("minutes"))
-            if limit_min > 0 and (now_mono - start_mono) / 60.0 >= limit_min:
+            if limit_min > 0 and now_mono >= start_mono + limit_min * 60.0:
                 self._emit_stop_condition(
                     "run_time_limit",
                     f"已运行 {cond2['minutes']} 分钟，自动停止",
@@ -218,11 +246,18 @@ class EngineThread(QThread):
             cond3 = sc.get("image_match_stop", {})
             cond4 = sc.get("no_match_timeout", {})
 
+            # 仅运行时限约束点击过程；无匹配超时仍在原有检查点判定。
+            click_stop = self._stop_event
+            if sc_enabled and cond2.get("enabled"):
+                minutes = self._safe_positive_float(cond2.get("minutes"))
+                if minutes > 0:
+                    click_stop = _DeadlineStopEvent(self._stop_event, start_mono + minutes * 60.0)
+
             # 预加载条件三的模板（仅在总开关和条件三均开启时加载）
             if sc_enabled and cond3.get("enabled"):
                 img_path = cond3.get("image_path", "")
                 if img_path:
-                    stop_image_template = image_engine.load_template(img_path)
+                    stop_image_template = self._get_template(img_path)
 
             while not self._stop_event.is_set():
                 # ===== 停止条件检查（总开关开启时才检查）=====
@@ -259,15 +294,14 @@ class EngineThread(QThread):
                 # 2. 按列表从上到下顺序扫描
                 matched = False
                 scan_recorded = False
-                result = None
                 for cfg in self._task_configs:
                     if self._stop_event.is_set():
                         break
 
-                    img_path = cfg["image_path"]
-                    if img_path not in self._template_cache:
-                        self._template_cache[img_path] = image_engine.load_template(img_path)
-                    template = self._template_cache[img_path]
+                    click_count = self._safe_positive_int(cfg.get("click_count", 1))
+                    if not click_count:
+                        continue
+                    template = self._get_template(cfg["image_path"])
                     if template is None:
                         continue
 
@@ -282,10 +316,8 @@ class EngineThread(QThread):
                         score = result[4]
 
                         # 纯扫描耗时统计终点：每帧仅计一次，且严格在延迟/移动/点击前采样
-                        if not scan_recorded:
-                            cost_ms = (time.perf_counter() - t_scan_start) * 1000.0
-                            scan_recorded = True
-                            _record_scan(cost_ms)
+                        _record_scan((time.perf_counter() - t_scan_start) * 1000.0)
+                        scan_recorded = True
 
                         # 3. 匹配成功 → 随机延迟（受运行时限截止截断）
                         _dmin, _dmax = cfg["delay_min"], cfg["delay_max"]
@@ -308,47 +340,18 @@ class EngineThread(QThread):
                         _cmax = cfg.get("cooldown_max", 0)
                         cooldown_ms = random.randint(_cmin, max(_cmin, _cmax))
 
-                        # 4. 执行点击并采集物理落点列表
-                        click_results: list[tuple[int, int, float, float]] = []
+                        # 4. 尝试点击后不再复用当前截图，即使没有完成整组点击。
                         try:
-                            click_count = cfg.get("click_count", 1)
-                            if cfg.get("multi_region", False):
-                                c = mouse_controller.click_in_regions(
-                                    cfg["regions"],
-                                    move_speed=self._move_speed,
-                                    click_speed=self._click_speed,
-                                    stop_event=self._stop_event,
-                                    count=click_count,
-                                )
-                                if c:
-                                    click_results.extend(c)
-                            else:
-                                c = None
-                                if click_count > 0:
-                                    tx_reg, ty_reg, tw_reg, th_reg = (
-                                        (rx, ry, rw, rh) if cfg.get("click_on_match", False) else cfg["region"]
-                                    )
-                                    if click_count == 1:
-                                        c = mouse_controller.click_in_region(
-                                            tx_reg, ty_reg, tw_reg, th_reg,
-                                            move_speed=self._move_speed,
-                                            click_speed=self._click_speed,
-                                            stop_event=self._stop_event,
-                                        )
-                                    elif click_count > 1:
-                                        c = mouse_controller.click_in_region_multi(
-                                            tx_reg, ty_reg, tw_reg, th_reg, count=click_count,
-                                            move_speed=self._move_speed,
-                                            click_speed=self._click_speed,
-                                            stop_event=self._stop_event,
-                                        )
-                                if c:
-                                    click_results.extend(c)
+                            click_results = self._click_task(
+                                cfg, (rx, ry, rw, rh), click_count, click_stop
+                            ) or []
                         except Exception as e:
                             logger.error(f"点击失败: {e}")
+                            break
 
-                        # 移动或点击途中若被打断：不发射完整触发包，但若已有部分落点则留给主线程补记点击数 (Q12)
-                        if self._stop_event.is_set():
+                        complete = len(click_results) == click_count
+                        if self._stop_event.is_set() or (not complete and click_stop.is_set()):
+                            # 停机时信号可能已断开，只留给主线程收尾，避免重复入账。
                             if click_results:
                                 self.final_partial_clicks = {
                                     "run_id": self._run_id,
@@ -356,24 +359,31 @@ class EngineThread(QThread):
                                     "clicks": list(click_results),
                                     "score": round(score * 100, 1),
                                 }
+                            if not self._stop_event.is_set():
+                                self._check_time_deadlines(
+                                    sc_enabled, cond2, cond4, start_mono, last_match_mono, include_idle=False
+                                )
                             break
 
-                        # 若未产生任何有效点击（如底层失败），不发射触发记录
                         if not click_results:
-                            continue
-
-                        # 紧贴点击完成之后立即发射单次任务触发包
-                        self.task_triggered.emit({
+                            break
+                        payload = {
                             "run_id": self._run_id,
                             "name": cfg["name"],
                             "score": round(score * 100, 1),
                             "clicks": click_results,
                             "delay_ms": delay_ms,
                             "cooldown_ms": cooldown_ms,
-                        })
+                        }
+                        if not complete:
+                            # 设备中途失败，引擎仍运行。仅上报已完成的点击，不增加任务次数。
+                            payload["partial"] = True
+                            self.task_triggered.emit(payload)
+                            break
+                        self.task_triggered.emit(payload)
 
                         matched = True
-                        # 匹配成功后立即重置无匹配计时器（避免冷却计入空转时间）
+                        # 从点击完成时开始计时，冷却结束后再检查无匹配超时。
                         last_match_mono = time.monotonic()
 
                         # 条件一：任务执行次数（达标即停，不再空等完整冷却）
@@ -430,8 +440,10 @@ class EngineThread(QThread):
                         ):
                             break
         except Exception as e:
+            self.failure_reason = str(e).strip() or type(e).__name__
             logger.exception(f"引擎线程异常退出: {e}")
         finally:
+            self._template_cache.clear()
             # 循环退出后若有余量，缓存到实例属性供主线程原子结算，无需重复 emit 避免多线程时序下重复累加
             if cycle_scan_delta > 0:
                 self.final_stats_delta = {
@@ -443,6 +455,15 @@ class EngineThread(QThread):
                 }
             self._emit_state("stopped", "已停止")
             image_engine.close_thread_sct()
+
+    def _click_task(self, cfg: dict, match_region: tuple, count: int, stop_event) -> list:
+        options = dict(move_speed=self._move_speed, click_speed=self._click_speed, stop_event=stop_event)
+        if cfg.get("multi_region", False):
+            return mouse_controller.click_in_regions(cfg["regions"], count=count, **options)
+        region = match_region if cfg.get("click_on_match", False) else cfg["region"]
+        if count == 1:
+            return mouse_controller.click_in_region(*region, **options)
+        return mouse_controller.click_in_region_multi(*region, count=count, **options)
 
     def _sleep_interruptible(self, seconds: float) -> None:
         """可被打断的 sleep，使用 Event.wait 实现毫秒级精确等待与即时响应 (BUG-07, BUG-10)."""

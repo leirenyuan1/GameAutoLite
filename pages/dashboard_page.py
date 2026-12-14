@@ -24,7 +24,7 @@ from styles.icons import button_icon, set_label_icon
 from styles.qss import get_tooltip_qss
 from widgets.dashboard_charts import (
     ScatterPoint, get_primary_screen_physical_size, normalize_click_physical,
-    make_dashboard_card, TrendChartWidget,
+    has_task_activity, make_dashboard_card, TrendChartWidget,
     ClickScatterWidget, ClickScatterDialog, FullTaskStatsDialog,
 )
 
@@ -45,14 +45,7 @@ class DashboardPage(QScrollArea):
         self._stats_load_failed = False     # 保护标志：若加载损坏配置，防导出覆盖零值
 
         # 1. 持久化历史模型
-        self._history = {
-            "total_run_seconds": 0.0,
-            "total_scans": 0,
-            "total_scan_cost_ms": 0.0,
-            "total_matches": 0,
-            "total_clicks": 0,
-            "task_stats": {},
-        }
+        self._history = self._create_empty_history()
         # 2. 本次运行模型
         self._session = self._create_empty_stats()
 
@@ -97,6 +90,18 @@ class DashboardPage(QScrollArea):
 
         # 5. 构建 UI 界面
         self._setup_ui()
+
+    @property
+    def stats_load_failed(self) -> bool:
+        """历史结构异常时，主窗口应提示用户并保留原始统计。"""
+        return self._stats_load_failed
+
+    @staticmethod
+    def _create_empty_history() -> dict:
+        return {
+            "total_run_seconds": 0.0, "total_scans": 0, "total_scan_cost_ms": 0.0,
+            "total_matches": 0, "total_clicks": 0, "task_stats": {},
+        }
 
     def _create_empty_stats(self) -> dict:
         return {
@@ -485,27 +490,25 @@ class DashboardPage(QScrollArea):
 
     def load_stats_history(self, raw: dict | None) -> None:
         """加载历史持久化数据，含健壮校验与异常标记."""
-        def _safe_nonneg_int(val, default: int = 0) -> int:
-            if isinstance(val, bool) or val is None:
-                return default
-            try:
-                num = float(val)
-                if not math.isfinite(num):
-                    return default
-                return max(0, int(num))
-            except (ValueError, TypeError, OverflowError):
-                return default
+        malformed = False
 
-        def _safe_nonneg_float(val, default: float = 0.0) -> float:
+        def _safe_nonneg_float(val) -> float:
+            nonlocal malformed
+            if isinstance(val, (dict, list, tuple)):
+                malformed = True
+                return 0.0
             if isinstance(val, bool) or val is None:
-                return default
+                return 0.0
             try:
                 num = float(val)
-                if not math.isfinite(num):
-                    return default
-                return max(0.0, num)
+                return max(0.0, num) if math.isfinite(num) else 0.0
             except (ValueError, TypeError, OverflowError):
-                return default
+                return 0.0
+
+        def _safe_nonneg_int(val) -> int:
+            if type(val) is int:
+                return max(0, val)
+            return int(_safe_nonneg_float(val))
 
         try:
             if raw is None:
@@ -517,18 +520,21 @@ class DashboardPage(QScrollArea):
                 logger.warning("历史数据非合法字典，标记加载失败以保护原有持久化数据。")
                 self._refresh_logs_display()
                 return
-            ts = raw.get("task_stats")
-            parsed_task_stats = (
-                {
-                    str(k): {
-                        "matches": _safe_nonneg_int(v.get("matches", 0)),
-                        "clicks": _safe_nonneg_int(v.get("clicks", 0)),
-                        "total_score": _safe_nonneg_float(v.get("total_score", 0.0)),
-                    } for k, v in ts.items() if isinstance(v, dict)
+            # 旧版本允许缺字段。已存在的容器结构异常时，仅展示能恢复的部分，禁止写回。
+            ts = raw.get("task_stats", {})
+            if not isinstance(ts, dict):
+                malformed = True
+                ts = {}
+            parsed_task_stats = {}
+            for name, stat in ts.items():
+                if not isinstance(stat, dict):
+                    malformed = True
+                    continue
+                parsed_task_stats[str(name)] = {
+                    "matches": _safe_nonneg_int(stat.get("matches", 0)),
+                    "clicks": _safe_nonneg_int(stat.get("clicks", 0)),
+                    "total_score": _safe_nonneg_float(stat.get("total_score", 0.0)),
                 }
-                if isinstance(ts, dict)
-                else {}
-            )
             parsed_history = {
                 "total_run_seconds": _safe_nonneg_float(
                     raw.get("total_run_seconds", raw.get("total_run_time_sec", 0.0))
@@ -540,17 +546,27 @@ class DashboardPage(QScrollArea):
                 "task_stats": parsed_task_stats,
             }
 
-            # 历史流水安全读取 (非列表或缺失绝不连坐标记数值损坏)
-            logs_raw = raw.get("recent_logs")
-            if isinstance(logs_raw, (list, tuple)):
-                valid_logs = [str(x) for x in logs_raw if isinstance(x, str)]
-                parsed_logs = collections.deque(valid_logs[:50], maxlen=50)
-            else:
-                parsed_logs = collections.deque(maxlen=50)
+            # 缺失或偏小的总数从明细补足，旧版未保留全部明细时仍以较大总数为准。
+            for key in ("matches", "clicks"):
+                total = sum(stat[key] for stat in parsed_task_stats.values())
+                parsed_history[f"total_{key}"] = max(parsed_history[f"total_{key}"], total)
+
+            logs_raw = raw.get("recent_logs", ())
+            if not isinstance(logs_raw, (list, tuple)):
+                malformed = True
+                logs_raw = ()
+            parsed_logs = collections.deque(maxlen=50)
+            for text in logs_raw:
+                if not isinstance(text, str):
+                    malformed = True
+                elif len(parsed_logs) < parsed_logs.maxlen:
+                    parsed_logs.append(text)
 
             self._history = parsed_history
             self._history_logs = parsed_logs
-            self._stats_load_failed = False
+            self._stats_load_failed = malformed
+            if malformed:
+                logger.warning("历史统计内部结构异常，仅展示可读取的部分，已暂停写回历史统计。")
             self._update_ui_display()
             self._refresh_logs_display()
         except Exception as e:
@@ -581,8 +597,24 @@ class DashboardPage(QScrollArea):
         except Exception as e:
             logger.error(f"看板启动异常: {e}")
 
-    def on_engine_stopped(self) -> None:
-        """引擎停机结算 (数值与日志合并拆分独立 try 保护)."""
+    @staticmethod
+    def _add_task_stats(task_stats: dict, name: str, delta: dict) -> None:
+        stat = task_stats.setdefault(name, {"matches": 0, "clicks": 0, "total_score": 0.0})
+        for key in ("matches", "clicks", "total_score"):
+            stat[key] = stat.get(key, 0) + delta.get(key, 0)
+
+    def _merge_session_into(self, history: dict) -> None:
+        """停机结算和运行中导出共用合并规则，后者只修改历史副本。"""
+        for key in ("run_seconds", "scans", "scan_cost_ms", "matches", "clicks"):
+            history[f"total_{key}"] += self._session[key]
+        for name, stat in self._session["task_stats"].items():
+            self._add_task_stats(history["task_stats"], name, stat)
+
+    def _merged_logs(self) -> list[str]:
+        return (list(self._session_logs) + list(self._history_logs))[:50]
+
+    def on_engine_stopped(self, *, save: bool = True) -> None:
+        """每轮只结算一次，关窗时可交由主窗口统一保存。"""
         if not self._running:
             return
         self._running = False
@@ -595,23 +627,13 @@ class DashboardPage(QScrollArea):
 
         # 1. 数值合并
         try:
-            self._history["total_run_seconds"] += self._session["run_seconds"]
-            self._history["total_scans"] += self._session["scans"]
-            self._history["total_scan_cost_ms"] += self._session["scan_cost_ms"]
-            self._history["total_matches"] += self._session["matches"]
-            self._history["total_clicks"] += self._session["clicks"]
-            for name, stat in self._session["task_stats"].items():
-                h = self._history["task_stats"].setdefault(name, {"matches": 0, "clicks": 0, "total_score": 0.0})
-                h["matches"] += stat.get("matches", 0)
-                h["clicks"] += stat.get("clicks", 0)
-                h["total_score"] += stat.get("total_score", 0.0)
+            self._merge_session_into(self._history)
         except Exception as e:
             logger.error(f"历史数据合并异常: {e}")
 
         # 2. 日志合并 (独立保护，本次 session 排在最前，截取最新 50 条)
         try:
-            new_combined = list(self._session_logs) + list(self._history_logs)
-            self._history_logs = collections.deque(new_combined[:50], maxlen=50)
+            self._history_logs = collections.deque(self._merged_logs(), maxlen=50)
         except Exception as e:
             logger.error(f"历史流水合并异常: {e}")
 
@@ -620,12 +642,12 @@ class DashboardPage(QScrollArea):
             if hasattr(self, "_rank_debounce_timer"):
                 self._rank_debounce_timer.stop()
             self._timer.stop()
-            self.btn_clear.setEnabled(True)
+            self.btn_clear.setEnabled(self._can_clear_stats())
             self._update_ui_display()
             self._refresh_logs_display()
             if self._scatter_dialog and self._scatter_dialog.isVisible():
                 self._scatter_dialog.update()
-            if self._main_window and hasattr(self._main_window, "_save_config"):
+            if save and self._main_window and hasattr(self._main_window, "_save_config"):
                 self._main_window._save_config()
         except Exception as e:
             logger.error(f"看板停机刷新异常: {e}")
@@ -635,58 +657,61 @@ class DashboardPage(QScrollArea):
         try:
             if not data:
                 return
+            scans = data.get("scan_delta", 0)
+            cost = data.get("scan_cost_delta_ms", 0.0)
+            self._session["scans"] += scans
+            self._session["scan_cost_ms"] += cost
+            self._session["last_cost_ms"] = data.get("last_cost_ms", 0.0)
+            if self._running and "elapsed_sec" in data:
+                self._session["run_seconds"] = max(self._session["run_seconds"], float(data["elapsed_sec"]))
             if not self._running:
-                # 停机后到达的在途遥测包或结算包，补计入历史与会话，杜绝无声丢弃
-                self._session["scans"] += data.get("scan_delta", 0)
-                self._session["scan_cost_ms"] += data.get("scan_cost_delta_ms", 0.0)
-                self._session["last_cost_ms"] = data.get("last_cost_ms", 0.0)
-                self._history["total_scans"] += data.get("scan_delta", 0)
-                self._history["total_scan_cost_ms"] += data.get("scan_cost_delta_ms", 0.0)
-                self._update_kpi_display()
+                # 停机后到达的在途遥测包已错过结算，同步补记历史。
+                self._history["total_scans"] += scans
+                self._history["total_scan_cost_ms"] += cost
                 if self._main_window and hasattr(self._main_window, "_save_config"):
                     self._main_window._save_config()
-                return
-            self._session["scans"] += data.get("scan_delta", 0)
-            self._session["scan_cost_ms"] += data.get("scan_cost_delta_ms", 0.0)
-            self._session["last_cost_ms"] = data.get("last_cost_ms", 0.0)
-            if "elapsed_sec" in data:
-                self._session["run_seconds"] = max(self._session["run_seconds"], float(data["elapsed_sec"]))
             self._update_kpi_display()
         except Exception as e:
             logger.error(f"更新统计异常: {e}")
 
     @pyqtSlot(dict)
     def on_task_triggered(self, data: dict) -> None:
-        """任务触发完整方法 (全屏物理散点装配、最新在前流水写入、弹窗实时联动)."""
+        self._record_task_result(data, partial=False)
+
+    @pyqtSlot(dict)
+    def on_partial_clicks_recorded(self, data: dict) -> None:
+        """运行中或停机后均可补记已完成的点击，不计为完整触发。"""
+        self._record_task_result(data, partial=True)
+
+    def _record_task_result(self, data: dict, *, partial: bool) -> None:
+        if not isinstance(data, dict) or not data:
+            return
+        clicks = data.get("clicks") or []
+        if partial and not clicks:
+            return
         try:
-            if not data:
-                return
-            self._session["matches"] += 1
-            clicks = data.get("clicks") or []
-            self._session["clicks"] += len(clicks)
             tname = data.get("name", "未命名")
-            ts = self._session["task_stats"].setdefault(tname, {"matches": 0, "clicks": 0, "total_score": 0.0})
-            ts["matches"] += 1
-            ts["clicks"] += len(clicks)
-            ts["total_score"] += data.get("score", 0.0)
-
-            # 若停机结算已完成，同步补记到历史统计中 (Bug-09)
+            delta = {
+                "matches": 0 if partial else 1,
+                "clicks": len(clicks),
+                "total_score": 0.0 if partial else data.get("score", 0.0),
+            }
+            self._session["matches"] += delta["matches"]
+            self._session["clicks"] += delta["clicks"]
+            self._add_task_stats(self._session["task_stats"], tname, delta)
             if not self._running:
-                self._history["total_matches"] += 1
-                self._history["total_clicks"] += len(clicks)
-                hs = self._history["task_stats"].setdefault(tname, {"matches": 0, "clicks": 0, "total_score": 0.0})
-                hs["matches"] += 1
-                hs["clicks"] += len(clicks)
-                hs["total_score"] += data.get("score", 0.0)
+                # 停机后到达的包已错过本轮合并，需同时补记历史。
+                self._history["total_matches"] += delta["matches"]
+                self._history["total_clicks"] += delta["clicks"]
+                self._add_task_stats(self._history["task_stats"], tname, delta)
 
-            # 趋势折线桶（裁剪 20 分钟以前的旧桶防止长挂机无限增长）
-            epoch_min = int(time.time() // 60)
-            self._trend_buckets[epoch_min] = self._trend_buckets.get(epoch_min, 0) + 1
-            cutoff_min = epoch_min - 20
-            for old_min in [m for m in self._trend_buckets if m < cutoff_min]:
-                del self._trend_buckets[old_min]
+            if not partial:
+                epoch_min = int(time.time() // 60)
+                self._trend_buckets[epoch_min] = self._trend_buckets.get(epoch_min, 0) + 1
+                cutoff_min = epoch_min - 20
+                for old_min in [m for m in self._trend_buckets if m < cutoff_min]:
+                    del self._trend_buckets[old_min]
 
-            # 全屏物理散点装配 (严格 2 元组解包与 clamp 归一化)
             sw_px, sh_px = get_primary_screen_physical_size()
             tstr = time.strftime("%H:%M:%S")
             for pt in clicks:
@@ -695,15 +720,21 @@ class DashboardPage(QScrollArea):
                     nx, ny = normalize_click_physical(tx, ty, sw_px, sh_px)
                     self._scatter_points.append(ScatterPoint(nx, ny, tx, ty, tname, tstr))
 
-            # 流水文本生成与 session 队列追加 (最新在前)
-            coord_str = f"{clicks[0][0]},{clicks[0][1]}" if clicks else "—"
-            text = f"{tstr} 触发「{tname}」· 精度 {data.get('score')}% · 落点 ({coord_str}) · 延迟 {data.get('delay_ms')}ms"
+            if partial:
+                coord_str = f"{clicks[-1][0]},{clicks[-1][1]}"
+                text = f"{tstr} 中断补记「{tname}」· 已完成 {len(clicks)} 次点击 · 末点 ({coord_str})"
+            else:
+                coord_str = f"{clicks[0][0]},{clicks[0][1]}" if clicks else "—"
+                text = f"{tstr} 触发「{tname}」· 精度 {data.get('score')}% · 落点 ({coord_str}) · 延迟 {data.get('delay_ms')}ms"
             self._session_logs.appendleft(text)
             if not self._running:
                 self._history_logs.appendleft(text)
-
-            # 仅当处于 session 模式时动态插入 UI
-            if self._current_view_mode == "session":
+                self._update_ui_display()
+                self._refresh_logs_display()
+                if self._main_window and hasattr(self._main_window, "_save_config"):
+                    self._main_window._save_config()
+            elif self._current_view_mode == "session":
+                # 运行中历史保持不变，切回本轮时由模式切换统一刷新。
                 if self.list_logs.count() == 1 and self.list_logs.item(0).data(Qt.ItemDataRole.UserRole) == "placeholder":
                     self.list_logs.clear()
                 item = QListWidgetItem(text)
@@ -711,114 +742,33 @@ class DashboardPage(QScrollArea):
                 self.list_logs.insertItem(0, item)
                 while self.list_logs.count() > 50:
                     self.list_logs.takeItem(self.list_logs.count() - 1)
-
-            if not self._running:
-                self._update_ui_display()
-                self._refresh_logs_display()
-                if self._main_window and hasattr(self._main_window, "_save_config"):
-                    self._main_window._save_config()
-            else:
                 self._update_kpi_display()
-                is_sess = (self._current_view_mode == "session")
-                self.trend_chart.update_data(self._trend_buckets, is_history=not is_sess)
-                self.scatter_chart.update_data(self._scatter_points, is_history=not is_sess)
-                if self._scatter_dialog and self._scatter_dialog.isVisible():
-                    self._scatter_dialog.update()
-
-                # 排行列表节流刷新
-                if hasattr(self, "_rank_debounce_timer") and not self._rank_debounce_timer.isActive():
+                if not partial:
+                    self.trend_chart.update_data(self._trend_buckets)
+                self.scatter_chart.update_data(self._scatter_points)
+                if not self._rank_debounce_timer.isActive():
                     self._rank_debounce_timer.start()
-                elif not hasattr(self, "_rank_debounce_timer"):
-                    self._update_rank_display()
-        except Exception as e:
-            logger.error(f"触发记录异常: {e}")
-
-    @pyqtSlot(dict)
-    def on_partial_clicks_recorded(self, data: dict) -> None:
-        """补记连击中途被打断时已真实执行的物理点击与散点，不计入完整触发次数与均分 (Q12)."""
-        try:
-            if not isinstance(data, dict):
-                return
-            clicks = data.get("clicks") or []
-            if not clicks:
-                return
-            tname = data.get("name", "未命名")
-            click_cnt = len(clicks)
-            self._session["clicks"] += click_cnt
-            ts = self._session["task_stats"].setdefault(
-                tname, {"matches": 0, "clicks": 0, "total_score": 0.0}
-            )
-            ts["clicks"] += click_cnt
-
-            if not self._running:
-                self._history["total_clicks"] += click_cnt
-                hs = self._history["task_stats"].setdefault(
-                    tname, {"matches": 0, "clicks": 0, "total_score": 0.0}
-                )
-                hs["clicks"] += click_cnt
-
-            sw_px, sh_px = get_primary_screen_physical_size()
-            tstr = time.strftime("%H:%M:%S")
-            for pt in clicks:
-                if len(pt) >= 2:
-                    tx, ty = int(pt[0]), int(pt[1])
-                    nx, ny = normalize_click_physical(tx, ty, sw_px, sh_px)
-                    self._scatter_points.append(ScatterPoint(nx, ny, tx, ty, tname, tstr))
-
-            coord_str = f"{clicks[-1][0]},{clicks[-1][1]}"
-            text = f"{tstr} 中断补记「{tname}」· 已完成 {click_cnt} 次点击 · 末点 ({coord_str})"
-            self._session_logs.appendleft(text)
-            if not self._running:
-                self._history_logs.appendleft(text)
-                self._update_ui_display()
-                self._refresh_logs_display()
-                if self._main_window and hasattr(self._main_window, "_save_config"):
-                    self._main_window._save_config()
-            else:
-                self._update_kpi_display()
-                is_sess = (self._current_view_mode == "session")
-                self.scatter_chart.update_data(self._scatter_points, is_history=not is_sess)
-                if self._scatter_dialog and self._scatter_dialog.isVisible():
-                    self._scatter_dialog.update()
-                if self._current_view_mode == "session":
-                    self._refresh_logs_display()
-                if hasattr(self, "_rank_debounce_timer") and not self._rank_debounce_timer.isActive():
-                    self._rank_debounce_timer.start()
-        except Exception as e:
-            logger.error(f"部分点击补记异常: {e}")
+            if (self._current_view_mode == "session" and self._scatter_dialog
+                    and self._scatter_dialog.isVisible()):
+                self._scatter_dialog.update()
+        except Exception:
+            logger.exception("记录任务执行结果异常")
 
     def export_stats_history(self) -> dict:
-        """导出纯快照 (铁律：损坏早退；异常回退安全注入日志)."""
+        """返回完整快照。结构损坏或导出失败时返回空字典，请主窗口保留原数据。"""
+        if self._stats_load_failed:
+            return {}
         try:
-            if self._stats_load_failed:
-                return {}  # 铁律：损坏早退
-            h = copy.deepcopy(self._history)
+            history = copy.deepcopy(self._history)
             if self._running:
-                h["total_run_seconds"] += self._session["run_seconds"]
-                h["total_scans"] += self._session["scans"]
-                h["total_scan_cost_ms"] += self._session["scan_cost_ms"]
-                h["total_matches"] += self._session["matches"]
-                h["total_clicks"] += self._session["clicks"]
-                for name, stat in self._session["task_stats"].items():
-                    ts = h["task_stats"].setdefault(name, {"matches": 0, "clicks": 0, "total_score": 0.0})
-                    ts["matches"] += stat.get("matches", 0)
-                    ts["clicks"] += stat.get("clicks", 0)
-                    ts["total_score"] += stat.get("total_score", 0.0)
-                h["recent_logs"] = (list(self._session_logs) + list(self._history_logs))[:50]
+                self._merge_session_into(history)
+                history["recent_logs"] = self._merged_logs()
             else:
-                h["recent_logs"] = list(self._history_logs)
-            return h
-        except Exception as e:
-            logger.error(f"导出快照异常: {e}")
-            res = copy.deepcopy(self._history)
-            if self._running:
-                res["total_run_seconds"] += self._session.get("run_seconds", 0.0)
-                res["total_matches"] += self._session.get("matches", 0)
-                res["total_clicks"] += self._session.get("clicks", 0)
-                res["recent_logs"] = (list(self._session_logs) + list(self._history_logs))[:50]
-            else:
-                res["recent_logs"] = list(self._history_logs)
-            return res
+                history["recent_logs"] = list(self._history_logs)
+            return history
+        except Exception:
+            logger.exception("历史统计导出失败，跳过本次历史写回。")
+            return {}
 
     def _refresh_logs_display(self) -> None:
         """清空并重填 list_logs，占位条目带 UserRole='placeholder' 标记."""
@@ -851,13 +801,14 @@ class DashboardPage(QScrollArea):
                 "scan_cost_ms": self._history.get("total_scan_cost_ms", 0.0),
                 "last_cost_ms": 0.0,
             }
-            sec = int(cur["run_seconds"])
+            elapsed = cur["run_seconds"]
+            sec = int(elapsed)
             self.kpi_dur_v.setText(f"{sec // 3600:02d}:{(sec % 3600) // 60:02d}:{sec % 60:02d}")
             self.kpi_dur_s.setText("状态: 运行中" if self._running else "状态: 已就绪")
 
             m = cur["matches"]
             self.kpi_mat_v.setText(f"{m} 次")
-            freq = (m / (sec / 60.0)) if sec > 0 else 0.0
+            freq = m * 60.0 / elapsed if elapsed > 0 else 0.0
             self.kpi_mat_s.setText(f"频率: {freq:.1f} 次/分")
 
             c = cur["clicks"]
@@ -870,7 +821,7 @@ class DashboardPage(QScrollArea):
             avg_cost = (tot_cost / float(scans)) if scans > 0 else 0.0
             rate = (1000.0 / avg_cost) if avg_cost > 0 else 0.0
             self.kpi_cst_v.setText(f"{avg_cost:.1f} ms")
-            self.kpi_cst_s.setText(f"速率: {rate:.1f} 轮/秒")
+            self.kpi_cst_s.setText(f"理论扫描速率: {rate:.1f} 轮/秒")
         except Exception as e:
             logger.error(f"刷新KPI异常: {e}")
 
@@ -908,6 +859,23 @@ class DashboardPage(QScrollArea):
         except Exception as e:
             logger.error(f"打开配置文件目录失败: {e}")
 
+    @staticmethod
+    def _rank_items(task_stats: dict, key: str, button: QPushButton) -> list[tuple[str, dict]]:
+        """按钮按明细总数显示，榜单只对当前指标大于零的任务排名。"""
+        items = []
+        count = 0
+        for name, stat in task_stats.items():
+            if has_task_activity(stat):
+                count += 1
+                if stat.get(key, 0) > 0:
+                    items.append((name, stat))
+        # 即便未超过折叠阈值，也要让仅有中断点击的任务能从本轮进入明细。
+        show_all = count > RANK_COLLAPSE_THRESHOLD or count > len(items)
+        button.setVisible(show_all)
+        if show_all:
+            button.setText(f"查看全部 ({count})")
+        return items
+
     def _update_history_clicks_display(self) -> None:
         try:
             if not hasattr(self, "hist_clicks_container") or self.hist_clicks_container is None:
@@ -915,16 +883,11 @@ class DashboardPage(QScrollArea):
 
             task_stats = self._history.get("task_stats", {})
             total_clicks = self._history.get("total_clicks", 0)
-            valid_items = [
-                (name, s) for name, s in task_stats.items()
-                if isinstance(s, dict) and s.get("clicks", 0) > 0
-            ]
+            valid_items = self._rank_items(task_stats, "clicks", self.btn_hist_clicks_all)
             sum_clicks = sum(s.get("clicks", 0) for _, s in valid_items)
             denom_clicks = max(total_clicks, sum_clicks)
 
             if not valid_items or denom_clicks <= 0:
-                if getattr(self, "btn_hist_clicks_all", None):
-                    self.btn_hist_clicks_all.setVisible(False)
                 if getattr(self, "_hdr_hist_clicks", None):
                     self._hdr_hist_clicks.setText("各任务累计点击贡献")
                 empty_sig = ("empty",)
@@ -958,12 +921,8 @@ class DashboardPage(QScrollArea):
             )
 
             total_count = len(sorted_items)
-            if getattr(self, "btn_hist_clicks_all", None):
-                self.btn_hist_clicks_all.setVisible(total_count > RANK_COLLAPSE_THRESHOLD)
-                if total_count > RANK_COLLAPSE_THRESHOLD:
-                    self.btn_hist_clicks_all.setText(f"查看全部 ({total_count})")
             if getattr(self, "_hdr_hist_clicks", None):
-                if total_count > RANK_COLLAPSE_THRESHOLD and getattr(self, "btn_hist_clicks_all", None):
+                if not self.btn_hist_clicks_all.isHidden():
                     btn_w = self.btn_hist_clicks_all.sizeHint().width()
                     avail_hdr_w = max(24, calc_row_w - btn_w - 6)
                     hdr_font = QFont("Microsoft YaHei")
@@ -1103,17 +1062,12 @@ class DashboardPage(QScrollArea):
             is_sess = (self._current_view_mode == "session")
             target_stats = self._session["task_stats"] if is_sess else self._history["task_stats"]
 
-            valid_items = [
-                (name, s) for name, s in target_stats.items()
-                if isinstance(s, dict) and s.get("matches", 0) > 0
-            ]
+            valid_items = self._rank_items(target_stats, "matches", self.btn_rank_all)
             total_matches = self._session.get("matches", 0) if is_sess else self._history.get("total_matches", 0)
             sum_m = sum(s.get("matches", 0) for _, s in valid_items)
             tot_m = max(total_matches, sum_m)
 
             if not valid_items or tot_m <= 0:
-                if getattr(self, "btn_rank_all", None):
-                    self.btn_rank_all.setVisible(False)
                 empty_sig = ("empty", is_sess)
                 if not (self._last_rank_sig == empty_sig and self.rank_container.count() > 0):
                     self._last_rank_sig = empty_sig
@@ -1138,10 +1092,6 @@ class DashboardPage(QScrollArea):
             )
 
             total_count = len(sorted_items)
-            if getattr(self, "btn_rank_all", None):
-                self.btn_rank_all.setVisible(total_count > RANK_COLLAPSE_THRESHOLD)
-                if total_count > RANK_COLLAPSE_THRESHOLD:
-                    self.btn_rank_all.setText(f"查看全部 ({total_count})")
 
             display_rows: list[tuple[str, int, float, str, bool]] = []
             if total_count > RANK_COLLAPSE_THRESHOLD:
@@ -1258,8 +1208,7 @@ class DashboardPage(QScrollArea):
             self._current_view_mode = mode
             self.btn_mode_session.setChecked(mode == "session")
             self.btn_mode_history.setChecked(mode == "history")
-            if self.btn_zoom:
-                self.btn_zoom.setVisible(mode == "session")
+            self._rank_debounce_timer.stop()
             self._update_ui_display()
             self._refresh_logs_display()
             if mode == "history" and hasattr(self, "_hist_mode_sync_timer"):
@@ -1270,40 +1219,90 @@ class DashboardPage(QScrollArea):
         except Exception as e:
             logger.error(f"模式切换异常: {e}")
 
+    def _can_clear_stats(self) -> bool:
+        return not self._running and not getattr(self._main_window, "_engine_dying", False)
+
     def _on_clear_clicked(self) -> None:
-        """清空统计数据，清空所有容器与控件并立即存盘落库 (显式修复并重置保护标志)."""
-        try:
-            if self._running:
-                return
-            from pages.scheme_io import styled_msgbox, exec_msgbox_centered
+        if not self._can_clear_stats():
+            return
+        from pages.scheme_io import styled_msgbox, exec_msgbox_centered
 
-            owner = self._main_window or self
-            box = styled_msgbox(owner)
-            box.setWindowTitle("确认清空")
-            box.setText("确定要清空全部统计数据吗？此操作不可撤销。")
-            btn_yes = box.addButton("确定清空", QMessageBox.ButtonRole.YesRole)
-            btn_no = box.addButton("取消", QMessageBox.ButtonRole.NoRole)
-            box.setDefaultButton(btn_no)
-            box.setEscapeButton(btn_no)
-            exec_msgbox_centered(owner, box)
-            if box.clickedButton() == btn_yes:
-                if self._running:
-                    logger.warning("引擎已在弹窗期间启动，放弃清空统计以保护正在运行的数据")
-                    return
-                self._reset_all_stats()
-        except Exception as e:
-            logger.error(f"清空统计异常: {e}")
+        owner = self._main_window or self
+        generation = getattr(owner, "_run_generation", None)
+        box = styled_msgbox(owner)
+        box.setWindowTitle("确认清空")
+        warning = "受保护的原始统计也会被删除。" if self._stats_load_failed else ""
+        box.setText(f"确定要清空全部统计数据吗？{warning}此操作不可撤销。")
+        btn_yes = box.addButton("确定清空", QMessageBox.ButtonRole.YesRole)
+        btn_no = box.addButton("取消", QMessageBox.ButtonRole.NoRole)
+        box.setDefaultButton(btn_no)
+        box.setEscapeButton(btn_no)
+        exec_msgbox_centered(owner, box)
+        if box.clickedButton() != btn_yes:
+            return
+        if not self._can_clear_stats() or generation != getattr(owner, "_run_generation", None):
+            logger.warning("确认期间引擎状态已变化，已取消清空统计。")
+            return
+        if not self._reset_all_stats():
+            msg = styled_msgbox(owner)
+            msg.setWindowTitle("清空统计失败")
+            msg.setText("无法保存配置，已恢复清空前的统计数据。请检查配置文件状态和目录写入权限。")
+            msg.addButton("确定", QMessageBox.ButtonRole.AcceptRole)
+            exec_msgbox_centered(owner, msg)
 
-    def _reset_all_stats(self) -> None:
-        """原子级重置全部内存数据与持久化配置."""
+    def _reset_all_stats(self) -> bool:
+        """只暂换导出所需的历史模型，保存成功后再清空本轮数据和界面。"""
+        if not self._can_clear_stats():
+            return False
+        previous = (
+            copy.deepcopy(self._history),
+            collections.deque(self._history_logs, maxlen=50),
+            self._stats_load_failed,
+            copy.deepcopy(self._session),
+            collections.deque(self._session_logs, maxlen=50),
+            collections.deque(self._scatter_points, maxlen=self._scatter_points.maxlen),
+            dict(self._trend_buckets),
+            self._last_rank_sig,
+            self._last_hist_clicks_sig,
+        )
+        # 主窗口先同步设置再落盘，失败时也要还原被替换的原始统计（含损坏数据）。
+        settings = getattr(self._main_window, "_global_settings", None)
+        missing = object()
+        original = settings.get("stats_history", missing) if isinstance(settings, dict) else missing
+        self._history = self._create_empty_history()
+        self._history_logs = collections.deque(maxlen=50)
         self._stats_load_failed = False
-        self._history = {
-            "total_run_seconds": 0.0, "total_scans": 0, "total_scan_cost_ms": 0.0,
-            "total_matches": 0, "total_clicks": 0, "task_stats": {},
-        }
+        save = getattr(self._main_window, "_save_config", None)
+        try:
+            saved = save is None or save(notify_on_error=False) is not False
+        except Exception:
+            logger.exception("清空统计时配置保存异常")
+            saved = False
+        if not saved:
+            (
+                self._history,
+                self._history_logs,
+                self._stats_load_failed,
+                self._session,
+                self._session_logs,
+                self._scatter_points,
+                self._trend_buckets,
+                self._last_rank_sig,
+                self._last_hist_clicks_sig,
+            ) = previous
+            if isinstance(settings, dict):
+                if original is missing:
+                    settings.pop("stats_history", None)
+                else:
+                    settings["stats_history"] = original
+            self._update_ui_display()
+            self._refresh_logs_display()
+            if self._scatter_dialog and self._scatter_dialog.isVisible():
+                self._scatter_dialog.update()
+            return False
+
         self._session = self._create_empty_stats()
         self._session_logs.clear()
-        self._history_logs.clear()
         self._scatter_points.clear()
         self._trend_buckets.clear()
         self._last_rank_sig = None
@@ -1313,10 +1312,9 @@ class DashboardPage(QScrollArea):
         if self._scatter_dialog and self._scatter_dialog.isVisible():
             QToolTip.hideText()
             self._scatter_dialog.update()
-        if self._main_window and hasattr(self._main_window, "_save_config"):
-            self._main_window._save_config()
         if self._main_window and hasattr(self._main_window, "_update_remote_status_cache"):
             self._main_window._update_remote_status_cache()
+        return True
 
     def _restore_copy_logs_btn(self) -> None:
         btn = getattr(self, "_copy_logs_btn", None)
@@ -1345,36 +1343,25 @@ class DashboardPage(QScrollArea):
             logger.error(f"复制日志异常: {e}")
 
     def on_task_renamed(self, old_name: str, new_name: str) -> None:
-        """任务改名安全合并迁移，加权合并匹配次数与点击数，杜绝统计分叉."""
-        try:
-            if not old_name or not new_name or old_name == new_name:
-                return
-            for target_dict in (self._session["task_stats"], self._history["task_stats"]):
-                if old_name in target_dict:
-                    old_stat = target_dict[old_name]
-                    if not isinstance(old_stat, dict):
-                        target_dict.pop(old_name, None)
-                        continue
-                    target_dict.pop(old_name)
-                    if new_name in target_dict:
-                        if not isinstance(target_dict[new_name], dict):
-                            target_dict[new_name] = {"matches": 0, "clicks": 0, "total_score": 0.0}
-                        target_dict[new_name]["matches"] += old_stat.get("matches", 0)
-                        target_dict[new_name]["clicks"] += old_stat.get("clicks", 0)
-                        target_dict[new_name]["total_score"] += old_stat.get("total_score", 0.0)
-                    else:
-                        target_dict[new_name] = old_stat
+        self.on_tasks_renamed({old_name: new_name})
 
-            # 同步更新散点大图队列中的已有点任务名（PRE-05）
-            if hasattr(self, "_scatter_points") and self._scatter_points:
-                new_queue = collections.deque(maxlen=self._scatter_points.maxlen)
-                for pt in self._scatter_points:
-                    if pt.task_name == old_name:
-                        new_queue.append(ScatterPoint(pt.nx, pt.ny, pt.tx, pt.ty, new_name, pt.timestamp_str))
-                    else:
-                        new_queue.append(pt)
-                self._scatter_points = new_queue
+    def on_tasks_renamed(self, renames: dict[str, str]) -> None:
+        """按原名一次迁移，允许交换名称或将多个旧名合并到同一目标。"""
+        renames = {old: new for old, new in renames.items() if old and new and old != new}
+        if not renames:
+            return
+        for stats in (self._session["task_stats"], self._history["task_stats"]):
+            moved = {old: stats.pop(old) for old in renames if old in stats}
+            for old, stat in moved.items():
+                if isinstance(stat, dict):
+                    self._add_task_stats(stats, renames[old], stat)
 
-            self._update_ui_display()
-        except Exception as e:
-            logger.error(f"任务改名统计迁移异常: {e}")
+        self._scatter_points = collections.deque(
+            (ScatterPoint(pt.nx, pt.ny, pt.tx, pt.ty, renames.get(pt.task_name, pt.task_name), pt.timestamp_str)
+             for pt in self._scatter_points),
+            maxlen=self._scatter_points.maxlen,
+        )
+        self._rank_debounce_timer.stop()
+        self._update_ui_display()
+        if self._scatter_dialog and self._scatter_dialog.isVisible():
+            self._scatter_dialog.update()

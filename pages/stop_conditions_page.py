@@ -18,10 +18,10 @@ from PyQt6.QtWidgets import (
 from config_manager import SCREENSHOTS_DIR, archive_local_image
 from styles.colors import (
     CLR_TEXT_MAIN, CLR_TEXT_SUB, CLR_CARD_BORDER,
-    CLR_BTN_PRIMARY, CLR_CONTENT_BG,
-    CLR_STATUS_WARN, CLR_BTN_SUCCESS,
+    CLR_BTN_PRIMARY, CLR_STATUS_WARN, CLR_BTN_SUCCESS,
 )
 from styles.icons import IconButton, ICON_BTN
+from styles.qss import get_secondary_btn_qss
 from pages.utils import (
     DefaultIntValidator, NoWheelComboBox, NoWheelSlider,
     capture_screen_region_image, make_settings_card, safe_int,
@@ -182,27 +182,13 @@ class StopConditionsPage(QWidget):
 
         self.btn_stop_img_upload = IconButton("image", CLR_TEXT_MAIN, CLR_BTN_PRIMARY, ICON_BTN)
         self.btn_stop_img_upload.setText("上传识别图")
-        self.btn_stop_img_upload.setStyleSheet(f"""
-            QPushButton {{
-                background: {CLR_CONTENT_BG}; border: 1px solid {CLR_CARD_BORDER};
-                border-radius: 6px; padding: 6px 12px; font-size: 12px; color: {CLR_TEXT_MAIN};
-            }}
-            QPushButton:hover {{ border-color: {CLR_BTN_PRIMARY}; color: {CLR_BTN_PRIMARY}; }}
-            QPushButton:disabled {{ background: #F0F4F8; color: {CLR_TEXT_SUB}; border-color: {CLR_CARD_BORDER}; }}
-        """)
+        self.btn_stop_img_upload.setStyleSheet(get_secondary_btn_qss())
         self.btn_stop_img_upload.clicked.connect(self.on_stop_img_upload)
         c3_img_row.addWidget(self.btn_stop_img_upload)
 
         self.btn_stop_img_capture = IconButton("camera", CLR_TEXT_MAIN, CLR_BTN_PRIMARY, ICON_BTN)
         self.btn_stop_img_capture.setText("截图上传")
-        self.btn_stop_img_capture.setStyleSheet(f"""
-            QPushButton {{
-                background: {CLR_CONTENT_BG}; border: 1px solid {CLR_CARD_BORDER};
-                border-radius: 6px; padding: 6px 12px; font-size: 12px; color: {CLR_TEXT_MAIN};
-            }}
-            QPushButton:hover {{ border-color: {CLR_BTN_PRIMARY}; color: {CLR_BTN_PRIMARY}; }}
-            QPushButton:disabled {{ background: #F0F4F8; color: {CLR_TEXT_SUB}; border-color: {CLR_CARD_BORDER}; }}
-        """)
+        self.btn_stop_img_capture.setStyleSheet(get_secondary_btn_qss())
         self.btn_stop_img_capture.clicked.connect(self.on_stop_img_capture)
         c3_img_row.addWidget(self.btn_stop_img_capture)
 
@@ -399,9 +385,9 @@ class StopConditionsPage(QWidget):
         self.stop_img_preview.setToolTip("")
 
 
-    def refresh_task_combo(self, task_names: list[str]) -> None:
+    def refresh_task_combo(self, task_names: list[str], target: str | None = None) -> None:
         """按主窗口传入的任务名称刷新条件一目标列表。"""
-        current = self.combo_stop_task.currentText()
+        current = self.combo_stop_task.currentText() if target is None else target
         names = [name.strip() for name in task_names if isinstance(name, str) and name.strip()]
         self.combo_stop_task.clear()
         if names:
@@ -453,7 +439,7 @@ class StopConditionsPage(QWidget):
 
         result["image_match_stop"] = {
             "enabled": self.chk_stop_cond3.isChecked() and bool(
-                self.stop_image_path and os.path.exists(self.stop_image_path)
+                self.stop_image_path and os.path.isfile(self.stop_image_path)
             ),
             "image_path": self.stop_image_path or "",
             "threshold": self.slider_stop_threshold.value(),
@@ -493,7 +479,7 @@ class StopConditionsPage(QWidget):
         if "停止图片" in reason:
             return "目标图片命中", "info", CLR_STATUS_WARN, "检测到停止图", "check", CLR_BTN_SUCCESS
 
-        m4 = re.search(r"(?:连续\s*)?(\d+)\s*分钟(?:无匹配|未匹配)", reason)
+        m4 = re.search(r"(?:连续\s*)?(\d+(?:\.\d+)?)\s*分钟(?:无匹配|未匹配)", reason)
         if m4:
             minutes = m4.group(1)
             return "画面无任何匹配", "info", CLR_STATUS_WARN, f"已空转 {minutes} 分钟", "hourglass", CLR_STATUS_WARN
@@ -575,7 +561,7 @@ class StopConditionsPage(QWidget):
             raw_img = stop_image_path if stop_image_path is not None else ims.get("image_path")
             image_path = raw_img.strip() if isinstance(raw_img, str) and raw_img.strip() else None
             self.stop_image_path = image_path
-            if image_path and os.path.exists(image_path):
+            if image_path and os.path.isfile(image_path):
                 pixmap = QPixmap(image_path)
                 if not pixmap.isNull():
                     self.stop_img_preview.setPixmap(pixmap.scaled(

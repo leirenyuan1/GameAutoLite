@@ -43,6 +43,35 @@ class ConfigAndSchemeTests(unittest.TestCase):
             self, prefix="gal_cfg_test_", mock_config_io=False
         )
 
+    def _window(self):
+        from main_window import MainWindow
+
+        win = MainWindow()
+        self.addCleanup(win.close)
+        return win
+
+    def _import(self, win, data, mode="替换", apply_stop="是"):
+        from pages import scheme_io
+
+        path = os.path.join(self.tmp, "import.galt")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
+        messages = []
+
+        def respond(_win, msg):
+            messages.append(f"{msg.windowTitle()} {msg.text()} {msg.informativeText()}")
+            choice = {"导入方案": mode, "导入停止条件": apply_stop}.get(msg.windowTitle())
+            if choice:
+                button = next(b for b in msg.buttons() if b.text() == choice)
+                if "已禁用替换" in msg.informativeText() and choice == "替换":
+                    self.assertFalse(button.isEnabled())
+                self.stack.enter_context(patch.object(msg, "clickedButton", return_value=button))
+
+        with patch.object(scheme_io.QFileDialog, "getOpenFileName", return_value=(path, "")), \
+             patch.object(scheme_io, "exec_msgbox_centered", side_effect=respond):
+            scheme_io.import_scheme_dialog(win)
+        return "\n".join(messages)
+
     def test_hashed_filename_does_not_stack_on_repeated_export_import(self):
         import config_manager
 
@@ -260,6 +289,240 @@ class ConfigAndSchemeTests(unittest.TestCase):
         self.assertEqual(errors, [])
         self.assertTrue(os.path.isfile(target))
         self.assertEqual([fn for fn in os.listdir(self.shots_dir) if fn.endswith(".tmp")], [])
+
+    def test_write_scheme_file_atomic_and_directory_image_paths_ignored(self):
+        import config_manager
+
+        os.makedirs(self.shots_dir, exist_ok=True)
+        # 目录路径不得被误当作图片文件嵌入方案或还原
+        exported = config_manager.export_scheme(
+            [{"name": "目录路径任务", "image_path": self.shots_dir}],
+            {"enabled": False},
+            self.shots_dir,
+        )
+        self.assertNotIn("image_filename", exported["tasks"][0])
+        self.assertNotIn("image_data", exported["tasks"][0])
+        self.assertNotIn("stop_image_filename", exported)
+        self.assertEqual(config_manager.archive_local_image(self.shots_dir), self.shots_dir)
+        self.assertIsNone(config_manager.restore_stop_image("", "", self.shots_dir))
+
+        galt_target = os.path.join(self.tmp, "concurrent.galt")
+        errors: list[Exception] = []
+        barrier = threading.Barrier(4)
+
+        def _writer(idx: int) -> None:
+            try:
+                barrier.wait(timeout=5.0)
+                for _ in range(4):
+                    config_manager.write_scheme_file(galt_target, {"tasks": [{"name": f"T{idx}"}]})
+            except Exception as exc:
+                errors.append(exc)
+
+        threads = [threading.Thread(target=_writer, args=(i,)) for i in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=10.0)
+
+        self.assertEqual(errors, [])
+        self.assertFalse(any(t.is_alive() for t in threads))
+        with open(galt_target, "r", encoding="utf-8") as f:
+            saved = json.load(f)
+        self.assertIn(saved, [{"tasks": [{"name": f"T{i}"}]} for i in range(4)])
+        with patch("os.replace", side_effect=PermissionError("blocked")), self.assertRaises(PermissionError):
+            config_manager.write_scheme_file(galt_target, {"tasks": []})
+        with open(galt_target, "r", encoding="utf-8") as f:
+            self.assertEqual(json.load(f), saved)
+        long_name = os.path.join(self.tmp, "a" * 240 + ".galt")
+        tmp_path = config_manager._make_unique_tmp_path(long_name)
+        self.assertEqual(os.path.dirname(tmp_path), self.tmp)
+        self.assertLess(len(os.path.basename(tmp_path)), 40)
+        self.assertEqual([fn for fn in os.listdir(self.tmp) if fn.endswith(".tmp")], [])
+
+    def test_import_rejects_browser_demo_backup_prechecks_empty_and_dedups_nested_suffix(self):
+        import config_manager
+        import main_window
+        from pages import scheme_io
+
+        demo_json = os.path.join(self.tmp, "browser_demo.json")
+        with open(demo_json, "w", encoding="utf-8") as f:
+            json.dump({"format": "GameAutoLite browser demo", "version": 1, "config": {}}, f)
+        with self.assertRaises(ValueError) as ctx:
+            config_manager.parse_scheme_file(demo_json)
+        self.assertIn("网页体验版", str(ctx.exception))
+
+        bad_tasks_json = os.path.join(self.tmp, "bad_tasks_type.galt")
+        with open(bad_tasks_json, "w", encoding="utf-8") as f:
+            json.dump({"tasks": "not-a-list"}, f)
+        with self.assertRaises(ValueError):
+            config_manager.parse_scheme_file(bad_tasks_json)
+
+        with open(self.cfg_path, "w", encoding="utf-8") as f:
+            json.dump({
+                "tasks": [
+                    {"name": "领取奖励"},
+                    {"name": "领取奖励(2)"},
+                    {"name": "领取奖励(2)"},
+                ],
+            }, f, ensure_ascii=False)
+        win = main_window.MainWindow()
+        self.addCleanup(win.close)
+        self.assertEqual(
+            [c.name_edit.text() for c in win._task_cards],
+            ["领取奖励", "领取奖励(2)", "领取奖励(3)"],
+        )
+
+        # 空任务方案应在询问“替换/新增”与“停止条件”前直接拦截提示失败
+        empty_galt = os.path.join(self.tmp, "empty_tasks.galt")
+        with open(empty_galt, "w", encoding="utf-8") as f:
+            json.dump({"tasks": [], "stop_conditions": {"enabled": True}}, f)
+        dialog_titles: list[str] = []
+        with patch.object(scheme_io.QFileDialog, "getOpenFileName", return_value=(empty_galt, "")), \
+             patch.object(scheme_io, "exec_msgbox_centered", side_effect=lambda _w, m: dialog_titles.append(m.windowTitle())):
+            scheme_io.import_scheme_dialog(win)
+        self.assertEqual(dialog_titles, ["导入失败"])
+
+        # 追加导入含 (N) 后缀的重名任务时，应递增为 (4)、(5) 而非 (2)(2)
+        append_galt = os.path.join(self.tmp, "append_dup.galt")
+        with open(append_galt, "w", encoding="utf-8") as f:
+            json.dump({"tasks": [{"name": "领取奖励(2)"}, {"name": "领取奖励"}]}, f, ensure_ascii=False)
+        with patch.object(scheme_io.QFileDialog, "getOpenFileName", return_value=(append_galt, "")), \
+             patch.object(main_window, "save_config", Mock(return_value=True)), \
+             patch.object(scheme_io, "exec_msgbox_centered") as mock_exec:
+            def _click_append(_win, msg):
+                for btn in msg.buttons():
+                    if btn.text() == "新增":
+                        self.stack.enter_context(patch.object(msg, "clickedButton", return_value=btn))
+                        break
+            mock_exec.side_effect = _click_append
+            scheme_io.import_scheme_dialog(win)
+
+        self.assertEqual(
+            [c.name_edit.text() for c in win._task_cards],
+            ["领取奖励", "领取奖励(2)", "领取奖励(3)", "领取奖励(4)", "领取奖励(5)"],
+        )
+
+    def test_invalid_or_mixed_scheme_cannot_replace_and_protected_config_blocks_import(self):
+        win = self._window()
+        old = win._task_cards[0]
+        mixed = {"tasks": [{"name": "新任务"}, {}, 7]}
+        with patch.object(win, "_save_config") as save:
+            for invalid in ({}, {"other": 1}, {"name": "  "}):
+                self.assertIn("导入失败", self._import(win, {"tasks": [invalid]}))
+            self.assertIn("已禁用替换", self._import(win, mixed))
+            with patch.object(win, "_config_save_blocked", True):
+                self.assertIn("保护", self._import(win, [{"name": "新任务"}]))
+            save.assert_not_called()
+            self.assertEqual(win._task_cards, [old])
+        self._import(win, mixed, "新增")
+        self.assertEqual(len(win._task_cards), 2)
+        self.assertIs(win._task_cards[0], old)
+        self.assertEqual(win._task_cards[1].name_edit.text(), "新任务")
+        self.assertTrue(old.btn_down.isEnabled())
+        self.assertFalse(win._task_cards[1].btn_down.isEnabled())
+
+    def test_import_save_failure_restores_tasks_stop_settings_and_move_buttons(self):
+        import main_window
+
+        win = self._window()
+        win._add_task({"name": "第二项"})
+        win.chk_stop_enabled.setChecked(True)
+        win.chk_stop_cond1.setChecked(True)
+        win.combo_stop_task.setCurrentIndex(1)
+        self.assertTrue(win._save_config())
+        with open(self.cfg_path, "rb") as f:
+            saved = f.read()
+        before = [c.to_dict() for c in win._task_cards]
+        stop = win._collect_stop_conditions()
+        with patch.object(main_window, "save_config", return_value=False):
+            for mode in ("替换", "新增"):
+                messages = self._import(win, {"tasks": [{"name": "导入项"}],
+                                              "stop_conditions": {"enabled": True}}, mode)
+                self.assertIn("已恢复", messages)
+                self.assertEqual([c.to_dict() for c in win._task_cards], before)
+                self.assertEqual(win._collect_stop_conditions(), stop)
+                self.assertEqual(win._global_settings["stop_conditions"], stop)
+                self.assertFalse(win._task_cards[0].btn_up.isEnabled())
+                self.assertTrue(win._task_cards[0].btn_down.isEnabled())
+                self.assertTrue(win._task_cards[1].btn_up.isEnabled())
+                self.assertFalse(win._task_cards[1].btn_down.isEnabled())
+                with open(self.cfg_path, "rb") as f:
+                    self.assertEqual(f.read(), saved)
+
+            win.chk_stop_cond1.setChecked(False)
+            win.combo_stop_task.setCurrentIndex(-1)
+            self._import(win, [{"name": "导入项"}])
+            self.assertEqual(win.combo_stop_task.currentIndex(), -1)
+
+    def test_hash_path_collisions_preserve_directory_and_unrelated_file(self):
+        import config_manager
+
+        raw = _make_png_bytes()
+        src = os.path.join(self.tmp, "目标.png")
+        with open(src, "wb") as f:
+            f.write(raw)
+        occupied = os.path.join(self.shots_dir, config_manager._build_hashed_filename(src, raw))
+        os.makedirs(occupied)
+        second = config_manager.archive_local_image(src)
+        self.assertTrue(os.path.isdir(occupied))
+        self.assertTrue(os.path.isfile(second))
+        self.assertEqual(os.path.dirname(second), self.shots_dir)
+        with open(second, "wb") as f:
+            f.write(b"old")
+        encoded = base64.b64encode(raw).decode("ascii")
+        item = config_manager.restore_task_image({"image_filename": src, "image_data": encoded})
+        third = config_manager.restore_stop_image(src, encoded, None)
+        self.assertEqual(item["image_path"], third)
+        self.assertNotEqual(third, second)
+        with open(second, "rb") as f:
+            self.assertEqual(f.read(), b"old")
+        with open(third, "rb") as f:
+            self.assertEqual(f.read(), raw)
+
+    def test_corrupt_embeds_abort_before_writing_or_falling_back_to_old_images(self):
+        win = self._window()
+        old = win._task_cards[0]
+        raw = _make_png_bytes()
+        encoded = base64.encodebytes(raw).decode("ascii")
+        os.makedirs(self.shots_dir, exist_ok=True)
+        old_image = os.path.join(self.shots_dir, "old.png")
+        with open(old_image, "wb") as f:
+            f.write(raw)
+        task = {"name": "新任务", "image_filename": "old.png", "image_data": encoded}
+        with patch.object(win, "_save_config") as save:
+            for bad in ("!!!", "  ", "YWJj", 1):
+                data = {"tasks": [{**task, "image_data": bad}]}
+                self.assertIn("损坏", self._import(win, data))
+            data = {"tasks": [task], "stop_image_filename": "old.png", "stop_image_data": "!!!"}
+            self.assertIn("损坏", self._import(win, data))
+            with patch("config_manager._write_bytes_atomic", side_effect=OSError("disk full")):
+                self.assertIn("导入失败", self._import(win, {"tasks": [task]}))
+            save.assert_not_called()
+            self.assertEqual(win._task_cards, [old])
+            self.assertEqual(os.listdir(self.shots_dir), ["old.png"])
+        self._import(win, [{"name": "旧任务", "image_filename": "old.png"}])
+        self.assertEqual(win._task_cards[0]._image_path, old_image)
+
+    def test_import_maps_only_incoming_names_and_never_reuses_previous_stop_image(self):
+        win = self._window()
+        raw = base64.encodebytes(_make_png_bytes()).decode("ascii")
+        sc = {"enabled": True, "task_exec_count": {"enabled": True, "task_name": "领取(3)", "count": 7},
+              "image_match_stop": {"enabled": True}}
+        self._import(win, {"tasks": [{"name": n} for n in ("领取(2)", "领取(2)", "领取(3)")],
+                           "stop_conditions": sc, "stop_image_data": raw})
+        self.assertEqual(win._task_cards[2].name_edit.text(), "领取(3)")
+        self.assertEqual(win.combo_stop_task.currentText(), "领取(3)")
+        self.assertTrue(win.chk_stop_cond1.isChecked())
+        self.assertTrue(os.path.isfile(win._stop_image_path))
+        self._import(win, {"tasks": [{"name": "领取(3)"}], "stop_conditions": sc}, "新增")
+        self.assertEqual(win.combo_stop_task.currentText(), win._task_cards[-1].name_edit.text())
+        self.assertNotEqual(win.combo_stop_task.currentText(), "领取(3)")
+        self.assertIsNone(win._stop_image_path)
+        self.assertFalse(win.chk_stop_cond3.isChecked())
+        messages = self._import(win, {"tasks": [{"name": "其他"}], "stop_conditions": sc}, "新增")
+        self.assertIn("找不到停止条件一", messages)
+        self.assertFalse(win.chk_stop_cond1.isChecked())
+        self.assertEqual(win._collect_stop_conditions()["task_exec_count"]["task_name"], "")
 
 
 if __name__ == "__main__":

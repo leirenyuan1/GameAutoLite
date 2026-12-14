@@ -12,9 +12,9 @@ import numpy as np
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
-from PyQt6.QtCore import QEvent, QPointF, Qt
+from PyQt6.QtCore import QEvent, QPoint, QPointF, QRect, Qt
 from PyQt6.QtGui import QKeyEvent, QMouseEvent
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtWidgets import QApplication, QDialog
 
 try:
     from _test_helpers import setup_isolated_env
@@ -202,6 +202,154 @@ class CoreModulesTests(unittest.TestCase):
             pm = ov.grab()
             self.assertFalse(pm.isNull())
 
+    def test_floating_toggle_follows_sidebar_and_interaction(self):
+        from widgets.floating_widget import FloatingWidget
+        from widgets.sidebar import SideBar
+
+        sb = SideBar()
+        fw = FloatingWidget(SimpleNamespace(sidebar=sb))
+        self.addCleanup(sb.close)
+        self.addCleanup(fw.close)
+        sb.btn_toggle.setEnabled(False)  # 引擎等待退出
+        fw.sync_from_sidebar(sb)
+        self.assertFalse(fw.btn_toggle.isEnabled())
+        fw.set_interactive(False)
+        fw.set_interactive(True)
+        self.assertFalse(fw.btn_toggle.isEnabled())
+        sb.btn_toggle.setEnabled(True)
+        fw.sync_from_sidebar(sb)
+        self.assertTrue(fw.btn_toggle.isEnabled())
+        fw.set_interactive(False)
+        fw.sync_from_sidebar(sb)
+        self.assertFalse(fw.btn_toggle.isEnabled())
+        fw.set_interactive(True)
+        self.assertTrue(fw.btn_toggle.isEnabled())
+
+    def test_floating_origin_and_zero_drag_offset(self):
+        from widgets.floating_widget import FloatingWidget
+
+        fw = FloatingWidget(None)
+        self.addCleanup(fw.close)
+        fw._last_pos = QPoint(0, 0)
+        fw.fade_show(QRect(0, 0, 1200, 900))
+        fw._stop_running_anim()
+        self.assertEqual(fw.pos(), QPoint(0, 0))
+        left, right = Qt.MouseButton.LeftButton, Qt.MouseButton.RightButton
+        event = Mock()
+        event.button.return_value = left
+        event.buttons.return_value = left
+        event.globalPosition.return_value = QPointF(0, 0)
+        fw.mousePressEvent(event)
+        event.globalPosition.return_value = QPointF(32, 48)
+        fw.mouseMoveEvent(event)
+        event.button.return_value = right
+        fw.mouseReleaseEvent(event)
+        self.assertIsNotNone(fw._drag_pos)
+        event.button.return_value = left
+        fw.mouseReleaseEvent(event)
+        self.assertIsNone(fw._drag_pos)
+        self.assertEqual(fw._last_pos, QPoint(32, 48))
+
+    def test_floating_win32_failure_rollback_and_retry(self):
+        from widgets import floating_widget as floating
+
+        fw = floating.FloatingWidget(None)
+        self.addCleanup(fw.close)
+        # 只替换模块内引用，不改真实 Qt 平台、窗口样式或线程错误码。
+        with patch.object(floating, "sys", platform="win32"), \
+             patch.object(floating, "QApplication") as qt, \
+             patch.object(floating, "ctypes") as api, \
+             patch.object(fw, "winId", return_value=0x100000001), \
+             patch.object(floating.logger, "exception") as log:
+            qt.platformName.return_value = "windows"
+            user32 = api.WinDLL.return_value
+            api.WinError.side_effect = OSError
+            user32.GetWindowLongW.return_value = 0
+            user32.SetWindowLongW.return_value = 0
+            api.get_last_error.return_value = 5  # 读样式失败
+            self.assertFalse(fw.set_interactive(False))
+            user32.SetWindowLongW.assert_not_called()
+            api.get_last_error.side_effect = [0, 5]  # 样式为 0 合法，写入失败
+            self.assertFalse(fw.set_interactive(False))
+            user32.SetWindowPos.assert_not_called()
+            self.assertTrue(fw._interactive)
+            self.assertTrue(fw.btn_toggle.isEnabled())
+            api.get_last_error.side_effect = None
+            api.get_last_error.return_value = 0
+            user32.SetWindowPos.side_effect = [0, 1]  # 刷新失败后恢复原样式
+            self.assertFalse(fw.set_interactive(False))
+            self.assertEqual(user32.SetWindowLongW.call_args.args[2], 0)
+            self.assertTrue(fw._interactive)
+            self.assertTrue(fw.btn_toggle.isEnabled())
+            user32.SetWindowPos.side_effect = [0, 0]  # 回滚也失败，禁止误操作
+            self.assertFalse(fw.set_interactive(False))
+            self.assertIsNone(fw._interactive)
+            self.assertFalse(fw.btn_toggle.isEnabled())
+            self.assertTrue(log.called)
+            user32.SetWindowPos.side_effect = [1, 1]
+            self.assertTrue(fw.set_interactive(False))
+            self.assertEqual(user32.SetWindowLongW.call_args.args[2], 0x80020)
+            self.assertFalse(fw._interactive)
+            self.assertFalse(fw.btn_toggle.isEnabled())
+            user32.GetWindowLongW.return_value = 0x80028
+            self.assertTrue(fw.set_interactive(True))
+            self.assertEqual(user32.SetWindowLongW.call_args.args[2], 0x80008)
+            self.assertTrue(fw.btn_toggle.isEnabled())
+
+    def test_hotkey_normalization_in_settings_and_capture(self):
+        from hotkey_manager import normalize_hotkey
+        from pages.settings_page import SettingsPage
+        from widgets.hotkey_capture_dialog import HotkeyCaptureDialog
+
+        for special in ("+", "ctrl++", "alt+ctrl+plus", "ctrl+alt+a, ctrl+b", "left ctrl+alt+a", "a+a"):
+            self.assertEqual(normalize_hotkey(special), special)
+        page = SettingsPage(Mock())
+        self.addCleanup(page.close)
+        settings = {"hotkeys": [" Ctrl + Alt + A ", "alt+ctrl+a", "ctrl++"]}
+        page.apply_ui_settings(settings)
+        self.assertEqual([h["key"] for h in page._hotkeys], ["alt+ctrl+a", "ctrl++"])
+        self.assertEqual(settings["hotkeys"], page._hotkeys)
+        dlg = HotkeyCaptureDialog(existing_keys=["Ctrl+Alt+A"])
+        self.addCleanup(dlg.close)
+        for key in (Qt.Key.Key_Control, Qt.Key.Key_Alt, Qt.Key.Key_A):
+            dlg.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, key, Qt.KeyboardModifier.NoModifier))
+        self.assertEqual(dlg.get_hotkey_string(), "alt+ctrl+a")
+        dlg._on_confirm()
+        self.assertIn("已存在", dlg._label_error.text())
+        self.assertNotEqual(dlg.result(), QDialog.DialogCode.Accepted)
+
+    def test_hotkey_capture_pauses_and_restores_on_all_exits(self):
+        from main_window import MainWindow
+        from widgets.hotkey_capture_dialog import HotkeyCaptureDialog
+
+        win = MainWindow()
+        self.addCleanup(win.close)
+        page, mgr = win._settings_page, win._hotkey_mgr
+        mgr.register_all.side_effect = lambda target, slot, keys: [h["key"] for h in keys]
+        states = []
+
+        def record():
+            states.append((page._recording_hotkey, mgr.unregister_all.called, mgr.register_all.called))
+            if result is None:
+                raise RuntimeError("模拟录制中断")
+            return result
+
+        for result in (QDialog.DialogCode.Rejected, None, QDialog.DialogCode.Accepted):
+            mgr.register_all.reset_mock()
+            mgr.unregister_all.reset_mock()
+            with self.subTest(result=result), \
+                 patch.object(HotkeyCaptureDialog, "exec", side_effect=record), \
+                 patch.object(HotkeyCaptureDialog, "get_hotkey_string", return_value="ctrl+alt+a"), \
+                 patch("pages.settings_page.logger.exception") as log:
+                page._on_add_hotkey()
+                self.assertEqual(states.pop(), (True, True, False))
+                self.assertFalse(page._recording_hotkey)
+                self.assertEqual(log.called, result is None)
+                mgr.register_all.assert_called_once()
+                keys = [h["key"] for h in mgr.register_all.call_args.args[2]]
+                expected = ["f8", "alt+ctrl+a"] if result == QDialog.DialogCode.Accepted else ["f8"]
+                self.assertEqual(keys, expected)
+
     def test_scheme_io_export_strips_local_path_and_imports_roundtrip(self):
         import main_window
         from pages import scheme_io
@@ -361,25 +509,46 @@ class HotkeyManagerTests(unittest.TestCase):
         def fake_remove(hid):
             removed.append(hid)
 
-        target = SimpleNamespace()
+        app = QApplication.instance() or QApplication([])
+        target = SimpleNamespace(_toggle_engine=Mock())
         with patch.object(hotkey_manager.keyboard, "add_hotkey", side_effect=fake_add), \
-             patch.object(hotkey_manager.keyboard, "remove_hotkey", side_effect=fake_remove), \
-             patch.object(hotkey_manager.QMetaObject, "invokeMethod") as mock_invoke:
+             patch.object(hotkey_manager.keyboard, "remove_hotkey", side_effect=fake_remove) as remove:
             res = mgr.register_all(target, "_toggle_engine", [
                 {"key": " F8 ", "enabled": True},
                 {"key": "f8", "enabled": True},      # 去重
                 {"key": "f9", "enabled": False},     # 禁用跳过
                 {"key": "badkey", "enabled": True},  # 异常容错
+                {"key": "   ", "enabled": True},     # 空白键名跳过
+                {"enabled": True},                   # 缺失 key 跳过
+                "not-a-dict",                        # 非字典条目跳过
             ])
             self.assertEqual(res, ["f8"])
-            # 触发钩子回调应通过 QueuedConnection 转发
-            callbacks["f8"][1]()
-            mock_invoke.assert_called_once_with(
-                target, "_toggle_engine", Qt.ConnectionType.QueuedConnection
-            )
+            # 仅派发发给管理器的排队事件，确保钩子不会直接调用 UI。
+            old_callback = callbacks["f8"][1]
+            old_callback()
+            target._toggle_engine.assert_not_called()
+            app.sendPostedEvents(mgr, QEvent.Type.MetaCall)
+            target._toggle_engine.assert_called_once_with()
+            target._toggle_engine.reset_mock()
+            old_callback()  # 注销前已排队
             mgr.unregister_all()
             self.assertEqual(removed, [100])
             self.assertEqual(mgr._registered_keys, {})
+            self.assertEqual(mgr.register_all(target, "_toggle_engine", [
+                {"key": "f8"}, {"key": "Ctrl+Alt+A"}, {"key": "alt+ctrl+a"},
+            ]), ["f8", "alt+ctrl+a"])
+            old_callback()  # 同名热键重新注册后的旧回调
+            app.sendPostedEvents(mgr, QEvent.Type.MetaCall)
+            target._toggle_engine.assert_not_called()
+            callbacks["f8"][1]()
+            app.sendPostedEvents(mgr, QEvent.Type.MetaCall)
+            target._toggle_engine.assert_called_once_with()
+            remove.side_effect = RuntimeError("模拟注销失败")
+            with self.assertLogs("hotkey_manager", level="WARNING"):
+                mgr.unregister_all()
+            callbacks["f8"][1]()
+            app.sendPostedEvents(mgr, QEvent.Type.MetaCall)
+            target._toggle_engine.assert_called_once_with()
 
 
 if __name__ == "__main__":

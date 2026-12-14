@@ -17,6 +17,208 @@ class EngineAndMouseTests(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
 
+
+    def _patch(self, target, *args, **kwargs):
+        patcher = patch(target, *args, **kwargs)
+        mocked = patcher.start()
+        self.addCleanup(patcher.stop)
+        return mocked
+
+    def _mock_engine(self, *, count=1, conditions=None, frames=1, second_task=False, multi=False):
+        from engine import EngineThread
+
+        cfg = {
+            "name": "任务A", "image_path": "shared.png", "threshold": 85,
+            "click_count": count, "region": [5, 5, 10, 10],
+            "multi_region": multi, "regions": [[5, 5, 10, 10]],
+            "delay_min": 0, "delay_max": 0,
+        }
+        tasks = [cfg, dict(cfg, name="任务B")] if second_task else [cfg]
+        eng = EngineThread(tasks, scan_interval=0, stop_conditions=conditions, run_id=31)
+        self.triggers, self.stops, self.stats = [], [], []
+        eng.task_triggered.connect(self.triggers.append)
+        eng.stop_condition_triggered.connect(self.stops.append)
+        eng.stats_updated.connect(self.stats.append)
+
+        shot_calls = 0
+
+        def next_frame():
+            nonlocal shot_calls
+            shot_calls += 1
+            if shot_calls > frames:
+                eng.stop()
+            return np.zeros((25, 25, 3), dtype=np.uint8)
+
+        self.shot = self._patch("image_engine.take_screenshot", side_effect=next_frame)
+        self.load = self._patch("image_engine.load_template", return_value=object())
+        self.match = self._patch(
+            "image_engine.find_template_with_score", return_value=(5, 5, 10, 10, 0.96)
+        )
+        return eng
+
+    def test_image_engine_raw_view_and_solid_template_matching(self):
+        import image_engine
+
+        bgra = np.zeros((2, 3, 4), dtype=np.uint8)
+        bgra[:, :, :3] = (10, 20, 30)
+
+        class RawOnlyShot:
+            width = 3
+            height = 2
+
+            def __init__(self, data):
+                self.raw = bytearray(data)
+
+            @property
+            def bgra(self):
+                raise AssertionError("有 raw 时不应读取会复制缓冲区的 bgra 属性")
+
+        bgr = image_engine.screenshot_to_bgr(RawOnlyShot(bgra.tobytes()))
+        self.assertEqual(tuple(int(v) for v in bgr[0, 0]), (10, 20, 30))
+
+        scene = np.zeros((40, 60, 3), dtype=np.uint8)
+        white = np.full((4, 5, 3), 255, dtype=np.uint8)
+        scene[12:16, 27:32] = white
+        found = image_engine.find_best_match(scene, white)
+        self.assertEqual(found[:4], (27, 12, 5, 4))
+        self.assertAlmostEqual(found[4], 1.0, places=12)
+        self.assertEqual(image_engine.find_template_with_score(scene, white, 1.0)[:4], found[:4])
+        self.assertIsNone(image_engine.find_template_with_score(scene, white, 1.0001))
+
+        roi_found = image_engine.find_template_with_score(scene, white, 0.99, (20, 8, 25, 20))
+        self.assertEqual(roi_found[:4], (27, 12, 5, 4))
+        self.assertIsNone(image_engine.find_template_with_score(scene, white, 0.99, (0, 0, 15, 10)))
+
+        black_scene = np.full((30, 40, 3), 255, dtype=np.uint8)
+        black = np.zeros((3, 4, 3), dtype=np.uint8)
+        black_scene[21:24, 6:10] = black
+        black_found = image_engine.find_best_match(black_scene, black)
+        self.assertEqual(black_found[:4], (6, 21, 4, 3))
+        self.assertAlmostEqual(black_found[4], 1.0, places=12)
+        self.assertIsNone(image_engine.find_template_with_score(black_scene, black, 0.01, (0, 0, 5, 5)))
+
+    def test_overlay_selection_clips_result_and_crop_to_frozen_frame(self):
+        from PyQt6.QtCore import QPoint
+        import overlay_selector
+
+        frame = np.zeros((100, 100, 3), dtype=np.uint8)
+        with patch("image_engine.take_screenshot", return_value=frame):
+            ov = overlay_selector._OverlayWidget(need_crop=True)
+        self.addCleanup(ov.close)
+        ov._screen_dpr = lambda: 1.0
+        self.assertEqual(ov._physical_region(90, 90, 30, 30), (90, 90, 10, 10))
+        ov._start_pos = QPoint(90, 90)
+        ov._end_pos = QPoint(120, 120)
+        ov._finalize()
+        self.assertEqual(ov._result, (90, 90, 10, 10))
+        self.assertEqual(ov._cropped_bgr.shape, (10, 10, 3))
+
+    def test_run_deadline_truncates_click_wait_and_settles_partial_once(self):
+        eng = self._mock_engine(count=10, multi=True, conditions={
+            "enabled": True, "run_time_limit": {"enabled": True, "minutes": 0.001},
+        })
+
+        def fake_multi(regions, count, stop_event=None, **_kwargs):
+            clicks = []
+            for i in range(count):
+                if stop_event.wait(0.02):
+                    break
+                clicks.append((5 + i, 5, 0.1, 0.1))
+            return clicks
+
+        with patch("mouse_controller.click_in_regions", side_effect=fake_multi):
+            eng.run()
+
+        self.assertGreaterEqual(len(eng.final_partial_clicks["clicks"]), 1)
+        self.assertLess(len(eng.final_partial_clicks["clicks"]), 10)
+        self.assertEqual([s["kind"] for s in self.stops], ["run_time_limit"])
+        self.assertEqual(self.triggers, [])
+        self.assertEqual(eng.failure_reason, "")
+
+    def test_stop_between_move_and_press_blocks_all_three_press_sites(self):
+        import mouse_controller as mouse
+
+        event = threading.Event()
+
+        def stop_after_move(*_args, stop_event, **_kwargs):
+            stop_event.set()
+            return True
+
+        with patch.object(mouse, "_real_click", return_value=True) as press, \
+             patch.object(mouse, "_bezier_move", side_effect=stop_after_move) as move, \
+             patch.object(mouse, "_micro_move", side_effect=stop_after_move) as micro:
+            self.assertEqual(mouse.click_in_region(0, 0, 10, 10, stop_event=event), [])
+            event.clear()
+            self.assertEqual(mouse.click_in_region_multi(0, 0, 10, 10, 2, stop_event=event), [])
+            press.assert_not_called()
+            event.clear()
+            move.side_effect = None
+            move.return_value = True
+            points = mouse.click_in_region_multi(
+                0, 0, 10, 10, 2, interval_range=(0.0, 0.0), stop_event=event
+            )
+            micro.assert_called_once()
+            press.assert_called_once()
+            self.assertEqual(len(points), 1)
+
+    def test_partial_device_failure_reports_once_and_only_complete_task_stops(self):
+        eng = self._mock_engine(count=2, frames=2, second_task=True, conditions={
+            "enabled": True, "task_exec_count": {"enabled": True, "task_name": "任务A", "count": 1},
+        })
+        with patch("mouse_controller._bezier_move", return_value=True), \
+             patch("mouse_controller._micro_move", side_effect=[False, True]), \
+             patch("mouse_controller._real_click", return_value=True) as press:
+            eng.run()
+
+        self.assertEqual(press.call_count, 3)
+        self.assertEqual(self.shot.call_count, 2)
+        self.assertEqual([t["name"] for t in self.triggers], ["任务A", "任务A"])
+        partial, complete = self.triggers
+        self.assertIs(partial["partial"], True)
+        self.assertEqual(partial["run_id"], 31)
+        self.assertEqual(len(partial["clicks"]), 1)
+        self.assertNotIn("partial", complete)
+        self.assertEqual(len(complete["clicks"]), 2)
+        self.assertIsNone(eng.final_partial_clicks)
+        self.assertEqual([s["kind"] for s in self.stops], ["task_exec_count"])
+        self.assertEqual(eng.failure_reason, "")
+
+    def test_empty_click_discards_frame_before_next_task(self):
+        eng = self._mock_engine(second_task=True)
+        with patch("mouse_controller.click_in_region", return_value=[]) as click:
+            eng.run()
+        click.assert_called_once()
+        self.match.assert_called_once()
+        self.assertEqual(self.shot.call_count, 2)
+        self.assertEqual(self.triggers, [])
+        self.assertIsNone(eng.final_partial_clicks)
+
+    def test_stop_image_and_task_share_template_and_release_it(self):
+        eng = self._mock_engine(conditions={
+            "enabled": True, "image_match_stop": {"enabled": True, "image_path": "shared.png"},
+        })
+        with patch("image_engine.find_template", side_effect=[None, (0, 0, 2, 2)]) as stop_match, \
+             patch("mouse_controller.click_in_region", return_value=[(5, 5, 0.0, 0.0)]):
+            eng.run()
+        self.load.assert_called_once_with("shared.png")
+        self.assertIs(stop_match.call_args.args[1], self.match.call_args.args[1])
+        self.assertEqual([s["kind"] for s in self.stops], ["image_match_stop"])
+        self.assertEqual(eng._template_cache, {})
+        self.assertEqual(eng.failure_reason, "")
+
+    def test_engine_exception_reports_reason_and_releases_cache(self):
+        eng = self._mock_engine(frames=2)
+        self.match.side_effect = [None, RuntimeError("模拟识别异常")]
+        states = []
+        eng.state_changed.connect(states.append)
+        with self.assertLogs("engine", level="ERROR"), patch("image_engine.close_thread_sct") as close:
+            eng.run()
+        close.assert_called_once()
+        self.assertEqual(eng.failure_reason, "模拟识别异常")
+        self.assertEqual(states[-1]["phase"], "stopped")
+        self.assertEqual(eng._template_cache, {})
+        self.assertEqual(eng.final_stats_delta.get("scan_delta", 0), 1)
+
     def test_mouse_controller_bounds_and_interruption(self):
         import mouse_controller
 

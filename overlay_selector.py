@@ -68,10 +68,10 @@ class _OverlayWidget(QWidget):
         """抓取全屏底图并初始化高分屏 QPixmap (FEAT-01)."""
         try:
             self._frozen_bgr = image_engine.take_screenshot()
-            # 转为 RGB 后构建独立拷贝的 QImage
+            # 转为 RGB 后构建 QPixmap（fromImage 同步拷贝至独立绘图设备，无需额外复制全屏 QImage 缓冲区）
             rgb = cv2.cvtColor(self._frozen_bgr, cv2.COLOR_BGR2RGB)
             h, w, ch = rgb.shape
-            qimg = QImage(rgb.data, w, h, ch * w, QImage.Format.Format_RGB888).copy()
+            qimg = QImage(rgb.data, w, h, ch * w, QImage.Format.Format_RGB888)
             self._bg_pixmap = QPixmap.fromImage(qimg)
             # 设置 DPI 缩放比，确保在逻辑窗口坐标系下 drawPixmap 1:1 铺满
             ratio = self._screen_dpr()
@@ -86,7 +86,7 @@ class _OverlayWidget(QWidget):
     def _init_ui(self) -> None:
         """初始化全屏无边框置顶窗口."""
         screen = QApplication.primaryScreen()
-        screen_geom = screen.geometry()
+        screen_geom = screen.geometry() if screen is not None else QRect(0, 0, 1920, 1080)
         self.setGeometry(screen_geom)
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
@@ -127,7 +127,7 @@ class _OverlayWidget(QWidget):
             if self._multi_mode:
                 # 多选: 将当前区域加入列表, 重置拖拽状态, 继续框选
                 x, y, w, h = self._normalized_rect()
-                if w >= 10 and h >= 10:
+                if self._physical_region(x, y, w, h) is not None:
                     self._regions.append((x, y, w, h))
                 self._start_pos = None
                 self._end_pos = None
@@ -144,14 +144,10 @@ class _OverlayWidget(QWidget):
             self._cropped_bgr = None
             self._close_and_exit()
         elif self._multi_mode and key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-            if self._regions:
-                ratio = self._screen_dpr()
-                self._result = [
-                    (int(x * ratio), int(y * ratio), int(w * ratio), int(h * ratio))
-                    for x, y, w, h in self._regions
-                ]
-            else:
-                self._result = None
+            self._result = [
+                rect for region in self._regions
+                if (rect := self._physical_region(*region)) is not None
+            ] or None
             self._close_and_exit()
         elif self._multi_mode and key == Qt.Key.Key_Backspace:
             if self._regions:
@@ -329,34 +325,29 @@ class _OverlayWidget(QWidget):
         y = min(self._start_pos.y(), self._end_pos.y())
         w = abs(self._end_pos.x() - self._start_pos.x())
         h = abs(self._end_pos.y() - self._start_pos.y())
-        return int(x), int(y), int(w), int(h)
+        # 拖到窗口外松开时，预览与最终选区均以窗口的有效范围为限。
+        return QRect(x, y, w, h).intersected(self.rect()).getRect()
+
+    def _physical_region(self, x: int, y: int, w: int, h: int) -> tuple[int, int, int, int] | None:
+        """单选、多选与切图共用物理边界；冻结失败时仍限制在当前窗口内。"""
+        if w < 10 or h < 10:
+            return None
+        ratio = self._screen_dpr()
+        if self._frozen_bgr is not None:
+            img_h, img_w = self._frozen_bgr.shape[:2]
+        else:
+            img_w, img_h = int(self.width() * ratio), int(self.height() * ratio)
+        rect = QRect(int(x * ratio), int(y * ratio), int(w * ratio), int(h * ratio))
+        clipped = rect.intersected(QRect(0, 0, img_w, img_h))
+        return None if clipped.isEmpty() else clipped.getRect()
 
     def _finalize(self) -> None:
-        """拖拽结束, 计算最终区域并按需执行内存切片 (FEAT-01). 若 w 或 h < 10 视为误操作."""
-        x, y, w, h = self._normalized_rect()
-        if w < 10 or h < 10:
-            self._result = None
-            self._cropped_bgr = None
-        else:
-            ratio = self._screen_dpr()
-            rx = int(x * ratio)
-            ry = int(y * ratio)
-            rw = int(w * ratio)
-            rh = int(h * ratio)
-            self._result = (rx, ry, rw, rh)
-
-            if self._need_crop and self._frozen_bgr is not None:
-                img_h, img_w = self._frozen_bgr.shape[:2]
-                cx1 = max(0, min(rx, img_w))
-                cy1 = max(0, min(ry, img_h))
-                cx2 = max(0, min(rx + rw, img_w))
-                cy2 = max(0, min(ry + rh, img_h))
-                if cx2 > cx1 and cy2 > cy1:
-                    self._cropped_bgr = self._frozen_bgr[cy1:cy2, cx1:cx2].copy()
-                else:
-                    self._cropped_bgr = None
-            else:
-                self._cropped_bgr = None
+        """用实际返回的物理矩形从冻结帧切图，避免坐标和切片尺寸不一致。"""
+        self._result = self._physical_region(*self._normalized_rect())
+        self._cropped_bgr = None
+        if self._result is not None and self._need_crop and self._frozen_bgr is not None:
+            x, y, w, h = self._result
+            self._cropped_bgr = self._frozen_bgr[y:y + h, x:x + w].copy()
 
         self._close_and_exit()
 

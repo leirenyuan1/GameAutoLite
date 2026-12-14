@@ -18,7 +18,7 @@
 import functools
 import logging
 
-from PyQt6.QtCore import QByteArray, QRectF
+from PyQt6.QtCore import QByteArray, QEvent, QRectF
 from PyQt6.QtGui import QIcon, QImage, QPainter, QPixmap
 from PyQt6.QtSvg import QSvgRenderer
 from PyQt6.QtWidgets import QLabel, QPushButton
@@ -228,9 +228,19 @@ class IconButton(QPushButton):
     def _apply_icon(self) -> None:
         if not self._icon_key or self._color is None:
             return
-        color = self._hover_color if self.underMouse() else self._color
+        use_hover = (
+            self.isEnabled()
+            and self.underMouse()
+            and self._hover_color is not None
+        )
+        color = self._hover_color if use_hover else self._color
         self.setIcon(button_icon(
             self._icon_key, color, self._icon_size, self.devicePixelRatioF()))
+
+    def changeEvent(self, event) -> None:
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.EnabledChange:
+            self._apply_icon()
 
     def enterEvent(self, event) -> None:
         self._apply_icon()
