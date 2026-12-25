@@ -97,6 +97,19 @@ class CoreModulesTests(unittest.TestCase):
         self.assertIsNotNone(match)
         self.assertEqual(match[:4], (12, 11, 3, 2))
 
+    def test_physical_dimensions_prefer_native_screen_metrics_over_rounded_qt_geometry(self):
+        from pages.utils import get_primary_screen_physical_size
+
+        with patch.object(QApplication, "platformName", return_value="windows"), \
+             patch("win32api.GetSystemMetrics", side_effect=[1366, 768, 0, 0]), \
+             patch.object(QApplication, "primaryScreen") as screen:
+            screen.return_value.geometry.return_value = QRect(0, 0, 781, 439)
+            screen.return_value.devicePixelRatio.return_value = 1.75
+            self.assertEqual(get_primary_screen_physical_size(), (1366, 768))
+            screen.assert_not_called()
+            self.assertEqual(get_primary_screen_physical_size(), (1367, 768))
+            screen.assert_called_once()
+
     def test_screenshot_prefers_primary_monitor_over_first_display(self):
         import image_engine
 
@@ -232,6 +245,24 @@ class CoreModulesTests(unittest.TestCase):
             ov2.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Escape, Qt.KeyboardModifier.NoModifier))
             self.assertIsNone(ov2._result)
 
+    def test_fractional_dpr_selection_uses_both_cursor_endpoints(self):
+        import overlay_selector
+
+        frame = np.arange(50 * 50 * 3, dtype=np.uint8).reshape(50, 50, 3)
+        for ratio, end, size in ((1.25, 13, 13), (1.5, 14, 17)):
+            with self.subTest(ratio=ratio), patch("image_engine.take_screenshot", return_value=frame):
+                ov = overlay_selector._OverlayWidget(need_crop=True)
+                self.addCleanup(ov.close)
+                ov._screen_dpr = lambda: ratio
+                # 反向拖拽，两个端点的物理坐标分别取整后再求差。
+                ov._start_pos = QPoint(end, end)
+                ov._end_pos = QPoint(3, 3)
+                origin = int(3 * ratio)
+                ov._finalize()
+                self.assertEqual(ov._result, (origin, origin, size, size))
+                expected = frame[origin:origin + size, origin:origin + size]
+                np.testing.assert_array_equal(ov._cropped_bgr, expected)
+
     def test_match_highlight_overlay_clamp_and_paint(self):
         from widgets.match_highlight_overlay import MatchHighlightOverlay
 
@@ -269,6 +300,15 @@ class CoreModulesTests(unittest.TestCase):
         self.assertFalse(fw.btn_toggle.isEnabled())
         fw.set_interactive(True)
         self.assertTrue(fw.btn_toggle.isEnabled())
+        sb.set_engine_running(True)
+        sb.status_line2.setText("识别: <b>A</b>")
+        fw.sync_from_sidebar(sb)
+        self.assertEqual(fw.status_line2.textFormat(), Qt.TextFormat.PlainText)
+        self.assertEqual(fw.status_line2.text(), sb.status_line2.text())
+        self.assertEqual(fw.btn_toggle.styleSheet(), sb.btn_toggle.styleSheet())
+        with patch.object(fw.btn_toggle, "setStyleSheet") as restyle:
+            fw.sync_from_sidebar(sb)
+            restyle.assert_not_called()
 
     def test_floating_origin_and_zero_drag_offset(self):
         from widgets.floating_widget import FloatingWidget

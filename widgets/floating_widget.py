@@ -15,10 +15,7 @@ from PyQt6.QtWidgets import (
     QPushButton, QSizePolicy, QMenu,
 )
 
-from styles.colors import (
-    CLR_CARD_BG, CLR_CARD_BORDER, CLR_TEXT_SUB,
-    CLR_BTN_SUCCESS, CLR_BTN_DANGER,
-)
+from styles.colors import CLR_CARD_BG, CLR_CARD_BORDER, CLR_TEXT_SUB, CLR_BTN_SUCCESS
 from styles.icons import set_label_icon, button_icon, ICON_STATUS, ICON_BTN
 from styles.qss import get_tooltip_qss
 
@@ -43,7 +40,6 @@ class FloatingWidget(QWidget):
         self._fade_anim.finished.connect(self._on_fade_hide_finished)
         self._interactive: bool | None = True  # 回滚失败时为 None，下一次同步重新设置
         self._sidebar_toggle_enabled = True
-        self._engine_running = False  # 引擎运行状态（由 sync_from_sidebar 同步）
         self._setup_ui()
 
     def _setup_ui(self):
@@ -111,6 +107,7 @@ class FloatingWidget(QWidget):
         set_label_icon(icon_lbl, icon_key, icon_color, ICON_STATUS)
 
         text_lbl = QLabel(line_text)
+        text_lbl.setTextFormat(Qt.TextFormat.PlainText)
         text_lbl.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         text_lbl.setStyleSheet(f"QLabel {{ font-size: 13px; color: {CLR_TEXT_SUB}; }}")
 
@@ -121,52 +118,27 @@ class FloatingWidget(QWidget):
 
     def sync_from_sidebar(self, sb):
         """从 SideBar 同步所有状态（图标位图 + 文本 + 运行标志 + ToolTip）"""
-        self.status_icon1.setPixmap(sb.status_icon1.pixmap())
-        self.status_line1.setText(sb.status_line1.text())
-        self.status_line1.setStyleSheet(sb.status_line1.styleSheet())
-        self.status_line1.setToolTip(sb.status_line1.toolTip())
-        self.status_icon1.setToolTip(sb.status_icon1.toolTip())
-
-        self.status_icon2.setPixmap(sb.status_icon2.pixmap())
-        self.status_line2.setText(sb.status_line2.text())
-        self.status_line2.setStyleSheet(sb.status_line2.styleSheet())
-        self.status_line2.setToolTip(sb.status_line2.toolTip())
-        self.status_icon2.setToolTip(sb.status_icon2.toolTip())
-
-        self.status_icon3.setPixmap(sb.status_icon3.pixmap())
-        self.status_line3.setText(sb.status_line3.text())
-        self.status_line3.setStyleSheet(sb.status_line3.styleSheet())
-        self.status_line3.setToolTip(sb.status_line3.toolTip())
-        self.status_icon3.setToolTip(sb.status_icon3.toolTip())
+        for i in (1, 2, 3):
+            icon = getattr(self, f"status_icon{i}")
+            line = getattr(self, f"status_line{i}")
+            source_icon = getattr(sb, f"status_icon{i}")
+            source_line = getattr(sb, f"status_line{i}")
+            icon.setPixmap(source_icon.pixmap())
+            icon.setToolTip(source_icon.toolTip())
+            line.setText(source_line.text())
+            line.setToolTip(source_line.toolTip())
+            if line.styleSheet() != source_line.styleSheet():
+                line.setStyleSheet(source_line.styleSheet())
 
         # 悬浮窗整体挂载 ToolTip，鼠标悬停在悬浮窗任意位置均可看到完整停止原因
         self.setToolTip(sb.status_line2.toolTip())
 
-        self._engine_running = sb.is_running()
         self.btn_toggle.setText(sb.btn_toggle.text())
         self.btn_toggle.setIcon(sb.btn_toggle.icon())
+        if self.btn_toggle.styleSheet() != sb.btn_toggle.styleSheet():
+            self.btn_toggle.setStyleSheet(sb.btn_toggle.styleSheet())
         self._sidebar_toggle_enabled = sb.btn_toggle.isEnabled()
         self.btn_toggle.setEnabled(bool(self._interactive and self._sidebar_toggle_enabled))
-        self._sync_button_style()
-
-    def _sync_button_style(self):
-        """根据运行标志更新按钮样式（禁止从按钮文本推断）"""
-        if self._engine_running:
-            self.btn_toggle.setStyleSheet(f"""
-                QPushButton {{
-                    background: {CLR_BTN_DANGER}; color: #fff; border: none;
-                    border-radius: 8px; font-size: 13px; font-weight: bold;
-                }}
-                QPushButton:hover {{ background: #F44336; }}
-            """)
-        else:
-            self.btn_toggle.setStyleSheet(f"""
-                QPushButton {{
-                    background: {CLR_BTN_SUCCESS}; color: #fff; border: none;
-                    border-radius: 8px; font-size: 13px; font-weight: bold;
-                }}
-                QPushButton:hover {{ background: #66BB6A; }}
-            """)
 
     def set_interactive(self, enabled: bool) -> bool:
         """原生设置成功后再同步按钮和缓存，失败时允许下一次同步重试。"""

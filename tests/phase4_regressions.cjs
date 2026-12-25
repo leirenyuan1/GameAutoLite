@@ -197,6 +197,41 @@ async function importSource(page,source,success=true) {
   return page.locator('#toast').textContent();
 }
 groups.data=async()=>{
+  await test('an interrupted group remains accessible in dashboard details without a match',async page=>{
+    await page.locator('#nav-dashboard').click();
+    const result=await page.evaluate(()=>{
+      startEngine();
+      const taskId=appState.tasks[0].id,render=renderDashboard;
+      let rebuilds=0;renderDashboard=()=>{rebuilds++;return render();};
+      emitEngineEvent('match',{taskId});emitEngineEvent('pointerdown',{taskId});
+      const savedNow=Date.now;
+      const nextMinute=lifecycle.dashboard.trendMinute+1;
+      try{Date.now=()=>nextMinute*60000;renderRuntime(true);renderRuntime();}
+      finally{Date.now=savedNow;renderDashboard=render;}
+      const advanced=lifecycle.dashboard.trendMinute===nextMinute;
+      emitEngineEvent('click',{taskId,point:{x:.2,y:.3}});stopEngine();
+      return {advanced,rebuilds,totals:statsTotals()};
+    });
+    assert.equal(result.rebuilds,0);assert.ok(result.advanced);
+    assert.deepEqual(result.totals,{matches:0,clicks:1,totalScore:0});
+    assert.equal(await page.locator('#all-matches').textContent(),'查看全部 (1)');
+    await page.locator('#all-matches').click();
+    assert.equal(await page.locator('#stats-rows tr').count(),1);
+    assert.equal(await page.locator('#stats-rows td').nth(2).textContent(),'0');
+    assert.equal(await page.locator('#stats-rows td').nth(5).textContent(),'1');
+  });
+  await test('backup retention limits are disclosed before confirmation and cancellation is lossless',async page=>{
+    const before=await storedState(page),backup=await makeBackup(page);
+    backup.stats.history.logs=Array.from({length:51},(_,i)=>({at:i,text:String(i)}));
+    const prompt=await page.evaluate(async data=>{
+      const confirm=window.confirm;let message='';window.confirm=text=>{message=text;return false;};
+      try{await importBackup(new File([JSON.stringify(data)],'backup.json'));return message;}
+      finally{window.confirm=confirm;}
+    },backup);
+    assert.match(prompt,/2000.*50/);assert.deepEqual(await storedState(page),before);
+    await importObject(page,backup,'accepted-limits');
+    assert.deepEqual((await storedState(page)).stats.history.logs,backup.stats.history.logs.slice(1));
+  });
   await test('unmatched scans persist periodically without rebuilding hidden dashboard',async page=>{
     await page.evaluate(()=>{
       appState.tasks.forEach(task=>{task.threshold=99;});appState.settings.scanInterval=20;
@@ -226,6 +261,45 @@ groups.data=async()=>{
       for(const notice of protectedState.notices)assert.match(notice,/保留原数据/);
     }
     await importObject(page,backup,'recover-original');
+    const restored=await storedState(page);
+    assert.deepEqual(JSON.parse(restored.configRaw),backup.config);assert.deepEqual(JSON.parse(restored.statsRaw),backup.stats);
+  });
+  await test('malformed nested containers preserve the original data and recover usable rows',async page=>{
+    const backup=await makeBackup(page);
+    backup.stats.history.tasks.old=statsRow('old',1,2,96);
+    for(const field of ['tasks','settings','stop']){
+      const {config,stats}=structuredClone(backup);
+      if(field==='tasks'){config.tasks.push(null);stats.session.tasks=[];}
+      if(field==='settings'){config.settings=[];stats.session.logs={};}
+      if(field==='stop'){config.stop=[];stats.trendBuckets=[];}
+      config.tasks[0].clicks={toString:null};stats.session.scans={toString:null};
+      const raw={config:JSON.stringify(config),stats:JSON.stringify(stats)};
+      await page.evaluate(raw=>{localStorage.setItem(STORAGE_KEY,raw.config);localStorage.setItem(STATS_KEY,raw.stats);},raw);
+      await page.reload();await renameFirst(page,'仅临时修改');
+      const actual=await storedState(page);
+      assert.equal(actual.configRaw,raw.config);assert.equal(actual.statsRaw,raw.stats);
+      assert.equal(actual.config.tasks.length,3);assert.equal(actual.config.tasks[0].clicks,1);
+      assert.equal(actual.stats.session.scans,0);assert.deepEqual(actual.stats.history.tasks.old,backup.stats.history.tasks.old);
+    }
+  });
+  await test('confirmed clear and restore retry storage after a temporary write failure',async page=>{
+    const backup=await makeBackup(page);
+    const failed=await page.evaluate(()=>{
+      appState.stats.history.tasks.old={taskId:'old',name:'旧任务',matches:1,clicks:2,totalScore:96};persistStats();
+      const write=Storage.prototype.setItem;
+      Storage.prototype.setItem=function(key,value){
+        if(key===STORAGE_KEY || key===STATS_KEY)throw new DOMException('测试写入受限','QuotaExceededError');
+        return write.call(this,key,value);
+      };
+      try{
+        persistConfig();persistStats();clearStats();
+        return {notice:$('toast').textContent,raw:JSON.parse(localStorage.getItem(STATS_KEY)).history.tasks.old};
+      }finally{Storage.prototype.setItem=write;}
+    });
+    assert.equal(failed.raw.clicks,2);assert.match(failed.notice,/刷新|未能保存/);
+    await page.evaluate(()=>clearStats());
+    assert.deepEqual(JSON.parse((await storedState(page)).statsRaw).history.tasks,{});
+    backup.config.tasks[0].name='重试恢复';await importObject(page,backup,'retry-save');
     const restored=await storedState(page);
     assert.deepEqual(JSON.parse(restored.configRaw),backup.config);assert.deepEqual(JSON.parse(restored.statsRaw),backup.stats);
   });
@@ -335,6 +409,22 @@ async function dragRegion(page,rect) {
   await page.mouse.move(box.x+box.width*rect.x,box.y+box.height*rect.y);await page.mouse.down();await page.mouse.move(box.x+box.width*(rect.x+rect.w),box.y+box.height*(rect.y+rect.h),{steps:8});await page.mouse.up();
 }
 groups.integration=async()=>{
+  await test('deleting the only stop target requires confirmation to run without limits',async page=>{
+    const result=await page.evaluate(()=>{
+      const id=appState.tasks[0].id,confirm=window.confirm,prompts=[];
+      Object.assign(appState.stop,{enabled:true,countEnabled:true,taskId:id});taskAction('delete',id);
+      window.confirm=message=>{prompts.push(message);return prompts.length===2;};
+      try{
+        const canceled=startEngine(),running=appState.engine.running,accepted=startEngine();
+        stopEngine();appState.stop.countEnabled=true;
+        const invalid=startEngine();
+        return {prompts,canceled,running,accepted,invalid,phase:appState.engine.phase};
+      }finally{window.confirm=confirm;}
+    });
+    assert.equal(result.prompts.length,2);assert.match(result.prompts[0],/无停止条件/);
+    assert.equal(result.canceled,false);assert.equal(result.running,false);assert.equal(result.accepted,true);
+    assert.equal(result.invalid,false);assert.equal(result.phase,'invalid-stop');
+  });
   await test('integration configuration remote count stop statistics real download restore reload',async page=>{
     const id=await renameFirst(page,'集成验收任务');const card=page.locator(`[data-task-id="${id}"]`);
     const ids=await page.evaluate(()=>appState.tasks.slice(1).map(t=>t.id));for(const otherId of ids)await page.locator(`[data-task-id="${otherId}"] [data-field="enabled"]`).uncheck();
@@ -458,6 +548,18 @@ groups.integration=async()=>{
   });
 };
 groups.experience=async()=>{
+  await test('a deadline reached during final click bookkeeping preserves the completed trigger',async page=>{
+    await page.evaluate(()=>{
+      appState.settings.scanInterval=10000;Object.assign(appState.stop,{enabled:true,timeEnabled:true});
+      startEngine();const task=appState.tasks[0];
+      GameAutoDemo.subscribe(event=>{if(event.type==='click')appState.engine.deadline=0;});
+      performClick(appState.engine.generation,task,task.region,{score:96},0);
+    });
+    await page.waitForFunction(()=>!appState.engine.running);
+    const result=await page.evaluate(()=>({phase:appState.engine.phase,totals:statsTotals(),saved:JSON.parse(localStorage.getItem(STATS_KEY)).session}));
+    assert.equal(result.phase,'stopped-time');assert.deepEqual(result.totals,{matches:1,clicks:1,totalScore:96});
+    assert.equal(result.saved.settled,true);assert.equal(Object.values(result.saved.tasks)[0].matches,1);
+  });
   for(const prefix of ['delay','cooldown'])await test(`experience sequential ${prefix} input keeps the untouched minimum`,async page=>{
     await page.evaluate(prefix=>{const task=appState.tasks[0];task[prefix+'Min']=prefix==='delay'?200:400;task[prefix+'Max']=prefix==='delay'?500:800;renderTasks();},prefix);
     const expectedMin=prefix==='delay'?200:400,card=page.locator('#task-list [data-task-id]').first(),maximum=card.locator(`[data-field="${prefix}Max"]`),minimum=card.locator(`[data-field="${prefix}Min"]`);
@@ -563,6 +665,16 @@ groups.experience=async()=>{
 };
 
 groups.auth=async()=>{
+  await test('a stale phone start button cannot stop a desktop run before the next poll',async page=>{
+    await connect(page);
+    const result=await page.evaluate(()=>{
+      startEngine();const id=appState.engine.sessionId,button=$('phone-toggle'),caption=button.textContent;
+      button.click();const afterStart={running:appState.engine.running,same:appState.engine.sessionId===id,caption:button.textContent};
+      button.click();return {caption,afterStart,stopped:!appState.engine.running};
+    });
+    assert.equal(result.caption,'开始');assert.deepEqual(result.afterStart,{running:true,same:true,caption:'停止'});
+    assert.equal(result.stopped,true);
+  });
   for(const frequency of [1000,2000,5000])for(const valid of [true,false])await test(`P4-01 checking frequency ${frequency} ${valid?'success':'failure'}`,async page=>{
     await setupRemote(page);if(!valid)await page.locator('#token-input').fill('invalid-token');
     await page.locator('#submit-token').click();assert.equal((await state(page)).auth,'checking');

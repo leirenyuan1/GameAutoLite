@@ -24,6 +24,37 @@ from styles.colors import CLR_CARD_BG, CLR_CARD_BORDER, CLR_TEXT_MAIN
 logger = logging.getLogger(__name__)
 
 
+def get_primary_screen_physical_size() -> tuple[int, int]:
+    """主屏的物理宽高，供识别预检与看板坐标换算共用。"""
+    if QApplication.platformName() == "windows":
+        # Qt 已启用 DPI 感知。直接取物理尺寸，避免逻辑宽高乘分数缩放时的二次取整。
+        import win32api
+        width, height = win32api.GetSystemMetrics(0), win32api.GetSystemMetrics(1)
+        if width > 0 and height > 0:
+            return width, height
+    screen = QApplication.primaryScreen()
+    if not screen:
+        return 1920, 1080
+    geom = screen.geometry()
+    dpr = screen.devicePixelRatio()
+    return max(1, round(geom.width() * dpr)), max(1, round(geom.height() * dpr))
+
+
+def read_region(value: object) -> tuple[int, int, int, int] | None:
+    """任务卡片与方案校验共用坐标规则，保证两个端点都可用 32 位有符号整数表示。"""
+    if not isinstance(value, (list, tuple)) or len(value) != 4:
+        return None
+    if any(isinstance(v, bool) for v in value):
+        return None
+    try:
+        x, y, w, h = map(int, value)
+    except (ValueError, TypeError, OverflowError):
+        return None
+    if w <= 0 or h <= 0 or not all(-2147483648 <= v <= 2147483647 for v in (x, y, x + w - 1, y + h - 1)):
+        return None
+    return x, y, w, h
+
+
 def safe_int(value, default: int = 0) -> int:
     """安全解析整数，显式排除 bool 与 None，异常时返回默认值。"""
     if isinstance(value, bool) or value is None:
@@ -34,8 +65,8 @@ def safe_int(value, default: int = 0) -> int:
         return default
 
 
-def config_bool(value: object, default: bool = False) -> bool:
-    """兼容旧设置中的 0/1 和字符串开关，避免将非空的 'false' 视作已启用。"""
+def parse_config_bool(value: object) -> bool | None:
+    """兼容旧设置中的 0/1 和字符串开关，保留无法识别的状态供方案校验。"""
     if isinstance(value, str):
         normalized = value.strip().lower()
         if normalized in ("false", "0", "off", "no", ""):
@@ -44,7 +75,12 @@ def config_bool(value: object, default: bool = False) -> bool:
             return True
     if isinstance(value, (bool, int, float)) and value in (0, 1):
         return bool(value)
-    return default
+    return None
+
+
+def config_bool(value: object, default: bool = False) -> bool:
+    parsed = parse_config_bool(value)
+    return default if parsed is None else parsed
 
 
 def match_threshold(value: object) -> int:
@@ -241,15 +277,23 @@ def capture_screen_region_image(
     if img is None:
         return None
 
-    timestamp = int(time.time() * 1000)
-    save_path = os.path.join(save_dir, f"{filename_prefix}_{timestamp}.png")
     try:
         success, encoded = cv2.imencode(".png", img)
         if not success:
             logger.error("截图编码失败")
             return None
-        _write_bytes_atomic(save_path, encoded.tobytes())
+        data = encoded.tobytes()
+        timestamp = int(time.time() * 1000)
+        while True:
+            save_path = os.path.join(save_dir, f"{filename_prefix}_{timestamp}.png")
+            try:
+                _write_bytes_atomic(save_path, data, replace=False)
+                return save_path
+            except FileExistsError:
+                if not os.path.lexists(save_path):
+                    raise
+                # 保留可被迁移逻辑识别的时间戳文件名，不覆盖已有模板。
+                timestamp += 1
     except Exception as e:
         logger.error(f"保存截图失败: {e}")
         return None
-    return save_path

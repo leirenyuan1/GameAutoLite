@@ -42,6 +42,19 @@ class UIEdgeCasesTests(unittest.TestCase):
         self.assertIsNotNone(self.win._floating_widget)
         self.assertEqual(self.win._floating_widget._last_pos, QPoint(120, 140))
 
+    def test_auto_minimize_restores_maximized_state_without_overriding_manual_restore(self):
+        win = self.win
+        win.showMaximized()
+        win._auto_minimized = True
+        win.showMinimized()
+        win._restore_window_if_auto_minimized()
+        self.assertTrue(win.isMaximized())
+        self.assertFalse(win.isMinimized())
+        win._auto_minimized = True
+        win._restore_window_if_auto_minimized()
+        self.assertTrue(win.isMaximized())
+        self.assertFalse(win._auto_minimized)
+
     def test_empty_task_list_clears_stop_cond1_checkbox(self):
         self.win._stop_conditions_page.refresh_task_combo(["任务1"])
         self.win.chk_stop_enabled.setChecked(True)
@@ -162,6 +175,36 @@ class UIEdgeCasesTests(unittest.TestCase):
         self.assertEqual(dp._session["task_stats"]["连击任务"]["matches"], 0)
         self.assertEqual(dp._session["task_stats"]["连击任务"]["total_score"], 0.0)
 
+    def test_close_saves_queued_results_before_returning_to_event_loop(self):
+        win = self.win
+        task = {"name": "任务1", "image_path": "task.png"}
+        with patch.object(win, "_collect_task_configs", return_value=[task]), \
+             patch("image_engine.load_template", return_value=SimpleNamespace(shape=(8, 8, 3))), \
+             patch("main_window.EngineThread.start"):
+            win._start_engine()
+        engine = win._engine
+        run_id = win._run_generation
+
+        def report():
+            engine.stats_updated.emit({"run_id": run_id, "scan_delta": 3})
+            engine.task_triggered.emit({"run_id": run_id, "name": "任务1", "score": 97,
+                                        "clicks": [(4, 6), (5, 6)]})
+
+        worker = threading.Thread(target=report)
+        worker.start()
+        worker.join()
+        self.assertEqual(win._dashboard_page._session["matches"], 0)
+        engine.final_stats_delta = {"scan_delta": 1}
+        with patch("main_window.save_config", return_value=True) as save:
+            self.assertTrue(win.close())
+            history = save.call_args.args[0]["stats_history"]
+            self.assertEqual(history["total_scans"], 4)
+            self.assertEqual(history["total_matches"], 1)
+            self.assertEqual(history["total_clicks"], 2)
+            self.app.processEvents()
+            save.assert_called_once()
+            self.assertEqual(win._dashboard_page._history["total_matches"], 1)
+
     def test_stop_cond1_disables_inputs_when_target_task_removed(self):
         page = self.win._stop_conditions_page
         page.refresh_task_combo(["任务1", "任务2"])
@@ -207,7 +250,7 @@ class UIEdgeCasesTests(unittest.TestCase):
         self.assertFalse(win.chk_stop_cond3.isChecked())
         task = {"name": "任务1", "image_path": "task.png"}
         with patch.object(win, "_collect_task_configs", return_value=[task]), \
-             patch("image_engine.load_template", return_value=object()), \
+             patch("image_engine.load_template", return_value=SimpleNamespace(shape=(8, 8, 3))), \
              patch.object(QApplication, "platformName", return_value="windows"), \
              patch.object(win, "isVisible", return_value=True), \
              patch.object(win, "_exec_msgbox_centered") as confirm, \
@@ -231,6 +274,57 @@ class UIEdgeCasesTests(unittest.TestCase):
             start.assert_not_called()
         self.assertIn("范围过小", self.win._remote_status_cache["line1"])
         self.assertIn("任务1", self.win.sidebar.status_line2.toolTip())
+
+    def test_preflight_checks_visible_part_of_search_region_and_whole_screen(self):
+        win = self.win
+        task = {"name": "任务1", "image_path": "task.png"}
+        template = SimpleNamespace(shape=(8, 8, 3))
+        with patch.object(win, "_collect_task_configs", return_value=[task]), \
+             patch("image_engine.load_template", return_value=template), \
+             patch("main_window.get_primary_screen_physical_size", return_value=(100, 80)), \
+             patch("main_window.EngineThread.start") as start:
+            for roi in ([-10, 0, 12, 12], [93, 0, 12, 12], [0, 73, 12, 12], [0, 90, 12, 12]):
+                task["search_region"] = roi
+                win._start_engine()
+                start.assert_not_called()
+                self.assertIn("范围过小", win.sidebar.status_line1.text())
+            task["search_region"] = None
+            template.shape = (81, 8, 3)
+            win._start_engine()
+            start.assert_not_called()
+            template.shape = (8, 8, 3)
+            task["search_region"] = [-4, 72, 12, 12]
+            win._start_engine()
+            start.assert_called_once()
+
+    def test_card_preflight_rejects_clipped_roi_before_hiding_window(self):
+        card = self.win._task_cards[0]
+        card._image_path = "task.png"
+        card._apply_roi([95, 10, 20, 20])
+        with patch("widgets.task_card.os.path.isfile", return_value=True), \
+             patch("image_engine.load_template", return_value=SimpleNamespace(shape=(8, 8, 3))), \
+             patch("widgets.task_card.get_primary_screen_physical_size", return_value=(100, 80)), \
+             patch.object(self.win, "prepare_selection_mode") as prepare:
+            card._on_test_match()
+            prepare.assert_not_called()
+            self.assertEqual(card.btn_test.text(), "范围过小")
+
+    def test_oversized_stop_image_disabled_for_run_without_editing_saved_condition(self):
+        win = self.win
+        win.chk_stop_enabled.setChecked(True)
+        win.chk_stop_cond3.setChecked(True)
+        win._stop_image_path = os.path.join(self.tmp, 'stop.png')
+        task = {"name": "任务1", "image_path": "task.png"}
+        with patch.object(win, "_collect_task_configs", return_value=[task]), \
+             patch("main_window.get_primary_screen_physical_size", return_value=(100, 80)), \
+             patch("main_window.os.path.isfile", return_value=True), \
+             patch("image_engine.load_template", side_effect=[SimpleNamespace(shape=(8, 8, 3)),
+                                                             SimpleNamespace(shape=(8, 101, 3))]), \
+             patch("main_window.EngineThread.start"):
+            win._start_engine()
+            self.assertFalse(win._engine._stop_conditions["image_match_stop"]["enabled"])
+            self.assertIn("大于主屏", win.sidebar.nav_stop.toolTip())
+            self.assertTrue(win._collect_stop_conditions()["image_match_stop"]["enabled"])
 
     def test_hotkey_capture_dialog_captures_tab_and_space(self):
         from PyQt6.QtCore import Qt
@@ -499,6 +593,19 @@ class UIEdgeCasesTests(unittest.TestCase):
         self.assertEqual(stats["任务2"]["matches"], 1)
         self.assertEqual(stats["任务1"]["matches"], 2)
         self.assertFalse(a._name_has_error or b._name_has_error)
+
+    def test_removing_target_cancels_count_even_when_other_card_takes_its_name(self):
+        win = self.win
+        first = win._task_cards[0]
+        target = win._add_task({"name": "任务2"})
+        win.chk_stop_enabled.setChecked(True)
+        win.chk_stop_cond1.setChecked(True)
+        win.combo_stop_task.setCurrentText("任务2")
+        first.name_edit.setText("任务2")
+        self.assertFalse(win._validate_task_names())
+        win._remove_task(target)
+        self.assertEqual(first._last_valid_name, "任务2")
+        self.assertFalse(win.chk_stop_cond1.isChecked())
 
     def test_config_reserves_later_names_and_protects_malformed_fields(self):
         from main_window import MainWindow

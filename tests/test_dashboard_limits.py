@@ -64,6 +64,15 @@ class DashboardLimitsTests(unittest.TestCase):
         self.assertEqual((exported['total_run_seconds'], exported['total_scans']), (6, 0))
         self.assertEqual(exported['task_stats']['A'], dict(matches=0, clicks=0, total_score=0.0))
 
+    def test_empty_or_unreadable_reload_does_not_display_previous_history(self):
+        self.d._on_mode_switched('history')
+        for raw in (None, []):
+            self.d.load_stats_history({'total_matches': 3, 'recent_logs': ['上一份记录']})
+            self.d.load_stats_history(raw)
+            self.assertEqual(self.d.kpi_mat_v.text(), '0 次')
+            self.assertEqual(self.d.list_logs.item(0).text(), '暂无历史执行流水')
+            self.assertEqual(self.d.stats_load_failed, raw is not None)
+
     def test_history_totals_repaired_for_kpis_and_export_without_reducing_larger_totals(self):
         tasks = {'A': {'matches': 3, 'clicks': 4}, 'B': {'matches': 0, 'clicks': 2}}
         self.d._on_mode_switched('history')
@@ -136,6 +145,13 @@ class DashboardLimitsTests(unittest.TestCase):
         self.assertTrue(self.d._rank_debounce_timer.isActive())
         self.d._on_mode_switched('history')
         self.assertFalse(self.d._rank_debounce_timer.isActive())
+        with patch.object(self.d, '_update_kpi_display') as kpi, \
+             patch.object(self.d.trend_chart, 'update_data') as trend:
+            self.d.on_stats_updated(dict(scan_delta=2, elapsed_sec=10))
+            self.d._on_timer_tick()
+            kpi.assert_not_called()
+            trend.assert_not_called()
+            self.assertEqual(self.d._session['scans'], 2)
         with patch.object(self.d, '_update_rank_display') as refresh:
             self.d.on_task_triggered(dict(name='B', clicks=[(2, 3)]))
             self.d.on_partial_clicks_recorded(dict(name='C', clicks=[(3, 4)]))
@@ -210,6 +226,7 @@ class DashboardLimitsTests(unittest.TestCase):
         self.d.on_engine_started()
         self.d.on_task_triggered(dict(name='A', clicks=[(3, 4)], score=90))
         self.d.on_engine_stopped(save=False)
+        original_history = self.d._history
         owner = SimpleNamespace(_global_settings={'stats_history': raw}, _update_remote_status_cache=Mock())
         self.d._main_window = owner
 
@@ -228,6 +245,7 @@ class DashboardLimitsTests(unittest.TestCase):
         owner._update_remote_status_cache.assert_not_called()
         self.assertTrue(self.d.stats_load_failed)
         self.assertIs(owner._global_settings['stats_history'], raw)
+        self.assertIs(self.d._history, original_history)
         self.assertEqual(self.d._history['total_matches'], 3)
         self.assertEqual(self.d._history_logs[-1], '原始流水')
         self.assertEqual(self.d._session['matches'], 1)
@@ -387,6 +405,14 @@ class DashboardLimitsTests(unittest.TestCase):
         self.assertEqual(label.maximumWidth(), 16777215)
         self.assertLessEqual(self.d.widget().width(), self.d.viewport().width())
         self.assertLessEqual(abs(self.d.card_hist_clicks.width()-self.d.card_hist_guide.width()), 1)
+
+    def test_task_names_look_like_markup_but_render_as_plain_text(self):
+        self.d.load_stats_history({'task_stats': {'<b>A</b>': {'matches': 1, 'clicks': 2}}})
+        self.d._on_mode_switched('history')
+        for layout in (self.d.rank_container, self.d.hist_clicks_container):
+            labels = layout.itemAt(0).widget().findChildren(QLabel)
+            name = next(label for label in labels if label.text() == '<b>A</b>')
+            self.assertEqual(name.textFormat(), Qt.TextFormat.PlainText)
 
     def test_rank_tooltip_renders_opaque_white_native_tooltip_in_both_modes(self):
         self.d.show()

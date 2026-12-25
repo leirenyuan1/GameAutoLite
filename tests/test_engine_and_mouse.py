@@ -11,12 +11,19 @@ os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
 from PyQt6.QtWidgets import QApplication
 
+try:
+    from _test_helpers import setup_isolated_env
+except ImportError:
+    from tests._test_helpers import setup_isolated_env
+
 
 class EngineAndMouseTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
 
+    def setUp(self):
+        setup_isolated_env(self, prefix="gal_engine_test_")
 
     def _patch(self, target, *args, **kwargs):
         patcher = patch(target, *args, **kwargs)
@@ -155,6 +162,33 @@ class EngineAndMouseTests(unittest.TestCase):
             "delay_ms": 0, "cooldown_ms": 0,
         })
 
+    def test_stop_during_match_keeps_whole_scan_batch_for_finalization(self):
+        eng = self._mock_engine(frames=3)
+
+        def match(*_args, **_kwargs):
+            if self.match.call_count == 1:
+                clock.return_value = 0.5  # 第一批正常上报。
+                return None
+            if self.match.call_count == 2:
+                clock.return_value = 0.8
+                return None
+            # 第三帧匹配期间跨过下一次上报点，主线程已经断连并置停。
+            with eng.task_result_lock:
+                eng.stats_updated.disconnect()
+                eng.stop()
+            clock.return_value = 1.1
+            return (5, 5, 10, 10, 0.96)
+
+        self.match.side_effect = match
+        with patch("engine.time.monotonic", return_value=0.0) as clock, \
+             patch.object(eng, "_click_task") as click:
+            eng.run()
+        click.assert_not_called()
+        self.assertEqual(eng.failure_reason, "")
+        self.assertEqual([packet["scan_delta"] for packet in self.stats], [1])
+        self.assertEqual(eng.final_stats_delta["scan_delta"], 2)
+        self.assertEqual(eng.final_stats_delta["run_id"], 31)
+
     def test_deadline_on_last_click_emits_one_complete_trigger(self):
         eng = self._mock_engine(count=2, conditions={
             "enabled": True, "run_time_limit": {"enabled": True, "minutes": 1},
@@ -274,6 +308,20 @@ class EngineAndMouseTests(unittest.TestCase):
             click.assert_called_once()
             self.assertEqual(click.call_args.args, valid)
 
+    def test_bezier_follows_elapsed_time_after_skipping_samples(self):
+        import mouse_controller as mouse
+
+        with patch.object(mouse, "win32api") as api, patch.object(mouse, "time") as timer, \
+             patch.object(mouse, "random") as rng, patch.object(mouse, "_high_res_timer"):
+            api.GetCursorPos.return_value = (0, 0)
+            # 固定 60 个采样点，控制点不偏移。模拟短间隔唤醒和连续跳帧。
+            rng.uniform.return_value = 0.4
+            rng.randint.side_effect = lambda lo, hi: 60 if lo == 60 else 0
+            timer.perf_counter.side_effect = (0.0, 0.0, 0.001, 0.002, 0.003, 0.2, 0.201, 0.3, 0.301, 0.4)
+            self.assertTrue(mouse._bezier_move(240, 0))
+        self.assertEqual([c.args[0] for c in api.SetCursorPos.call_args_list],
+                         [(0, 0), (93, 0), (199, 0), (240, 0)])
+
     def test_mouse_controller_bounds_and_interruption(self):
         import mouse_controller
 
@@ -284,6 +332,7 @@ class EngineAndMouseTests(unittest.TestCase):
         with patch.object(mouse_controller.win32api, "GetCursorPos", return_value=(100, 100)), \
              patch.object(mouse_controller.win32api, "SetCursorPos") as mock_set, \
              patch.object(mouse_controller.win32api, "mouse_event"), \
+             patch.object(mouse_controller, "_high_res_timer"), \
              patch.object(mouse_controller.time, "sleep"):
             pts = mouse_controller.click_in_region_multi(
                 200, 300, 40, 20, count=3, interval_range=(0.0, 0.0), move_speed=2.0, click_speed=2.0

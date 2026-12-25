@@ -123,6 +123,7 @@ class SideBar(QWidget):
             icon_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
             set_label_icon(icon_lbl, icon_key, icon_color, ICON_STATUS)
             text_lbl = QLabel(line_text)
+            text_lbl.setTextFormat(Qt.TextFormat.PlainText)
             text_lbl.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
             text_lbl.setStyleSheet(f"QLabel {{ font-size: 13px; color: {CLR_TEXT_SUB}; }}")
             row.addWidget(icon_lbl)
@@ -135,16 +136,9 @@ class SideBar(QWidget):
         self.status_icon3, self.status_line3 = _make_status_row("timer", CLR_TEXT_SUB, "—")
         bottom_layout.addWidget(status_panel)
 
-        self.btn_toggle = QPushButton("开始")
-        self.btn_toggle.setIcon(button_icon("play", "#FFFFFF", ICON_BTN, self.devicePixelRatioF()))
+        self.btn_toggle = QPushButton()
         self.btn_toggle.setFixedHeight(36)
-        self.btn_toggle.setStyleSheet(f"""
-            QPushButton {{
-                background: {CLR_BTN_SUCCESS}; color: #fff; border: none;
-                border-radius: 8px; font-size: 13px; font-weight: bold;
-            }}
-            QPushButton:hover {{ background: #66BB6A; }}
-        """)
+        self.set_engine_running(False)
         bottom_layout.addWidget(self.btn_toggle)
 
         layout.addWidget(bottom_area)

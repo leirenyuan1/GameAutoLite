@@ -225,7 +225,12 @@ class EngineThread(QThread):
             last_scan_cost_ms = cost_ms
 
             now_mono = time.monotonic()
-            if now_mono - last_stats_emit_mono >= 0.5 and cycle_scan_delta > 0:
+            if now_mono - last_stats_emit_mono < 0.5:
+                return
+            # 与主线程断连、置停互斥。停机后保留整批扫描数据，由 finally 统一结算。
+            with self.task_result_lock:
+                if self._stop_event.is_set():
+                    return
                 self.stats_updated.emit({
                     "run_id": self._run_id,
                     "scan_delta": cycle_scan_delta,

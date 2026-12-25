@@ -2,7 +2,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import base64
-import copy
+import math
+import os
 import re
 import time
 
@@ -16,7 +17,7 @@ from config_manager import (
     export_scheme, write_scheme_file, parse_scheme_file,
     restore_task_image, restore_stop_image, store_image_bytes,
 )
-from pages.utils import assign_task_names, config_bool
+from pages.utils import assign_task_names, config_bool, parse_config_bool, read_region, safe_int
 from styles.colors import (
     CLR_CARD_BG, CLR_CARD_BORDER, CLR_TEXT_MAIN, CLR_BTN_PRIMARY,
 )
@@ -28,6 +29,7 @@ if TYPE_CHECKING:
 def styled_msgbox(main_win: MainWindow) -> QMessageBox:
     """创建置顶且采用项目统一配色的提示框。"""
     msg = QMessageBox(main_win)
+    msg.setTextFormat(Qt.TextFormat.PlainText)
     msg.setWindowFlags(msg.windowFlags() | Qt.WindowType.WindowStaysOnTopHint)
     msg.setStyleSheet(f"""
         QMessageBox {{ background: {CLR_CARD_BG}; }}
@@ -92,9 +94,19 @@ def export_scheme_dialog(main_win: MainWindow) -> None:
 
     try:
         # 导出前按导入时的规则检查，防止写出无法还原的方案或覆盖已有的有效备份。
-        for task in export_obj["tasks"]:
-            _decode_embedded_image(task.get("image_data"), f"任务「{task['name']}」", exporting=True)
-        _decode_embedded_image(export_obj.get("stop_image_data"), "停止条件", exporting=True)
+        _decode_scheme_images(export_obj["tasks"], export_obj.get("stop_image_data"), exporting=True)
+        if missing_embed and os.path.exists(path):
+            confirm = styled_msgbox(main_win)
+            confirm.setWindowTitle("方案图片不完整")
+            confirm.setText(f"有 {missing_embed} 项图片缺失或无法读取，导出后将无法从此方案恢复这些图片。")
+            confirm.setInformativeText(f"是否仍要覆盖已有文件？\n{path}")
+            replace = confirm.addButton("仍然覆盖", QMessageBox.ButtonRole.DestructiveRole)
+            cancel = confirm.addButton("取消", QMessageBox.ButtonRole.RejectRole)
+            confirm.setDefaultButton(cancel)
+            confirm.setEscapeButton(cancel)
+            exec_msgbox_centered(main_win, confirm)
+            if confirm.clickedButton() != replace:
+                return
         write_scheme_file(path, export_obj)
         msg = styled_msgbox(main_win)
         msg.setWindowTitle("导出成功")
@@ -121,13 +133,38 @@ def _is_task_item(item: object) -> bool:
     """保留仅有名称、图片或旧版参数的任务，不让空对象或无关数据变成空白卡片。"""
     if not isinstance(item, dict):
         return False
-    return any(isinstance(item.get(k), str) and item[k].strip() for k in (
+    if any(isinstance(item.get(k), str) and item[k].strip() for k in (
         "name", "image_path", "image_filename", "image_data",
-    )) or any(item.get(k) is not None for k in (
-        "enabled", "threshold", "search_region", "region", "regions", "click_on_match",
-        "multi_region", "click_count", "delay_min", "delay_max", "cooldown_min", "cooldown_max",
-        "min_delay", "max_delay", "cooldown",
-    ))
+    )) or item.get("click_mode") in ("single", "double"):
+        return True
+    for key in ("enabled", "click_on_match", "multi_region"):
+        value = item.get(key)
+        if isinstance(value, str) and not value.strip():
+            continue
+        if parse_config_bool(value) is not None:
+            return True
+    if any(read_region(item.get(k)) is not None for k in ("region", "search_region")):
+        return True
+    regions = item.get("regions")
+    if isinstance(regions, list) and any(read_region(r) is not None for r in regions):
+        return True
+    # 输入框按整数文本解析。直接 int(小数) 会截断并把无效空卡误判为可替换的任务。
+    count = item.get("click_count")
+    if isinstance(count, float) and count in (1, 2):  # 任务卡直接识别 1.0 和 2.0
+        return True
+    if isinstance(count, (int, str)) and safe_int(count) > 0:
+        return True
+    for keys, maximum in (
+        (("delay_min", "delay_max", "min_delay", "max_delay"), 9999),
+        (("cooldown_min", "cooldown_max", "cooldown"), 999999),
+    ):
+        if any(isinstance(item.get(k), (int, str)) and 0 <= safe_int(item[k], -1) <= maximum for k in keys):
+            return True
+    threshold = item.get("threshold")
+    try:
+        return not isinstance(threshold, bool) and math.isfinite(float(threshold))
+    except (TypeError, ValueError, OverflowError):
+        return False
 
 
 def _decode_embedded_image(value: object, label: str, *, exporting: bool = False) -> bytes | None:
@@ -147,10 +184,27 @@ def _decode_embedded_image(value: object, label: str, *, exporting: bool = False
     raise ValueError(f"{label}的内嵌图片已损坏，请重新导出方案。")
 
 
+def _decode_scheme_images(
+    items: list[dict], stop_data: object, *, exporting: bool = False,
+) -> tuple[list[bytes | None], bytes | None]:
+    """同一份内嵌数据只校验一次，导出时不在内存中保留图片字节。"""
+    cache: dict[str, bytes | None] = {}
+
+    def decode(value: object, label: str) -> bytes | None:
+        if not isinstance(value, str):
+            return _decode_embedded_image(value, label, exporting=exporting)
+        if value not in cache:
+            raw = _decode_embedded_image(value, label, exporting=exporting)
+            cache[value] = None if exporting else raw
+        return cache[value]
+
+    images = [decode(t.get("image_data"), f"任务「{t['name']}」") for t in items]
+    return images, decode(stop_data, "停止条件")
+
+
 def _restore_images(items: list[dict], stop_filename: str, stop_data: str) -> str | None:
     # 先验证全部内嵌图再写入。仅未内嵌时允许沿用旧版按路径或文件名查找的逻辑。
-    images = [_decode_embedded_image(t.get("image_data"), f"任务「{t['name']}」") for t in items]
-    stop_bytes = _decode_embedded_image(stop_data, "停止条件")
+    images, stop_bytes = _decode_scheme_images(items, stop_data)
     for item, raw in zip(items, images):
         if raw is None:
             restore_task_image(item)
@@ -255,16 +309,18 @@ def import_scheme_dialog(main_win: MainWindow) -> None:
         _import_message(main_win, f"无法还原方案图片，已保留原任务。\n{exc}")
         return
 
-    # ---- 阶段 2：记录回滚快照，保存配置失败时同步恢复界面与内存 ----
-    old_tasks_snapshot = [copy.deepcopy(card.to_dict()) for card in main_win._task_cards]
-    old_stop_snapshot = copy.deepcopy(main_win._collect_stop_conditions())
-    old_stop_image = main_win._stop_image_path
+    # 原卡片留在布局中，保存成功才销毁，失败时可保留展开状态和正在编辑的内容。
+    old_cards = main_win._task_cards.copy()
+    old_stop_snapshot = main_win._collect_stop_conditions()
+    # 尚未选择任务或图片时，配置中的生效状态可能与界面的勾选状态不同。
+    old_task_checked = main_win.chk_stop_cond1.isChecked()
+    old_image_checked = main_win.chk_stop_cond3.isChecked()
     old_stop_index = main_win.combo_stop_task.currentIndex()
     old_settings = main_win._global_settings.copy()
 
     try:
         if is_replace:
-            main_win._clear_tasks_no_anim()
+            main_win._task_cards.clear()
         _add_task_batch(main_win, valid_raw_items)
         if apply_stop_conditions:
             if missing_target:
@@ -279,16 +335,19 @@ def import_scheme_dialog(main_win: MainWindow) -> None:
     except Exception as exc:
         main_win._global_settings.clear()
         main_win._global_settings.update(old_settings)
-        main_win._clear_tasks_no_anim()
-        _add_task_batch(main_win, old_tasks_snapshot)
-        main_win._stop_conditions_page.apply_stop_conditions(
-            old_stop_snapshot,
-            stop_image_path=old_stop_image or "",
-            is_replace_mode=True,
-        )
+        first_new = 0 if is_replace else len(old_cards)
+        main_win._discard_task_cards(main_win._task_cards[first_new:])
+        main_win._task_cards[:] = old_cards
+        main_win._refresh_move_buttons()
+        main_win._refresh_stop_task_combo()
+        main_win._stop_conditions_page.apply_stop_conditions(old_stop_snapshot, is_replace_mode=True)
         main_win.combo_stop_task.setCurrentIndex(old_stop_index)
+        main_win.chk_stop_cond1.setChecked(old_task_checked)
+        main_win.chk_stop_cond3.setChecked(old_image_checked)
         _import_message(main_win, f"已恢复导入前的任务和停止条件。\n{exc}")
         return
 
+    if is_replace:
+        main_win._discard_task_cards(old_cards)
     if missing_target:
         _import_message(main_win, "方案中找不到停止条件一的目标任务，已取消勾选。请重新选择目标任务。", "导入提示")

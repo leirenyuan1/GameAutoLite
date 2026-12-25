@@ -13,7 +13,7 @@ import time
 import threading
 
 from PyQt6.QtCore import (
-    Qt, pyqtSlot,
+    Qt, pyqtSlot, QCoreApplication, QEvent, QObject,
     QPropertyAnimation, QEasingCurve, QRect, QPoint, QTimer,
 )
 from PyQt6.QtWidgets import (
@@ -38,10 +38,22 @@ from widgets.task_card import CollapsibleTaskCard
 from pages.task_list_page import TaskListPage
 from pages.stop_conditions_page import StopConditionsPage
 from pages.settings_page import SettingsPage
-from pages.utils import assign_task_names, deduplicate_task_name
+from pages.utils import assign_task_names, deduplicate_task_name, get_primary_screen_physical_size
 from pages import scheme_io
 
 logger = logging.getLogger(__name__)
+
+
+class _EngineResultReceiver(QObject):
+    """单独接收统计，停机前可只处理这两类排队信号，避免重入启停或关窗。"""
+
+    @pyqtSlot(dict)
+    def on_stats(self, data: dict) -> None:
+        self.parent()._on_engine_stats_routed(data)
+
+    @pyqtSlot(dict)
+    def on_task(self, data: dict) -> None:
+        self.parent()._on_engine_task_routed(data)
 
 
 class MainWindow(QMainWindow):
@@ -54,6 +66,7 @@ class MainWindow(QMainWindow):
 
         self._task_cards: list[CollapsibleTaskCard] = []
         self._engine: EngineThread | None = None
+        self._engine_results = _EngineResultReceiver(self)
         self._hotkey_mgr = HotkeyManager(parent=self)
         self._auto_minimized = False
         self._starting = False
@@ -392,7 +405,8 @@ class MainWindow(QMainWindow):
         """如果启用了自动最小化，引擎停止后恢复窗口."""
         if self._auto_minimized:
             self._auto_minimized = False
-            self.showNormal()
+            if self.isMinimized():
+                self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
 
     def _disconnect_engine_signals(self, engine: EngineThread | None) -> None:
         """安全断开引擎线程全部信号（含新旧兼容信号）."""
@@ -781,7 +795,7 @@ class MainWindow(QMainWindow):
             return
         checkbox = self._settings_page.chk_hotkeys_enabled
         enabled = [h for h in self._settings_page._hotkeys if h["enabled"]] if checkbox.isChecked() else []
-        registered = self._hotkey_mgr.register_all(self, "_toggle_engine", enabled) if enabled else []
+        registered = set(self._hotkey_mgr.register_all(self, "_toggle_engine", enabled)) if enabled else set()
         failed = [item["key"].upper() for item in enabled if item["key"] not in registered]
         checkbox.setText("启用快捷键启停" + (f"（{len(failed)} 个未生效）" if failed else ""))
         checkbox.setToolTip("无法注册快捷键：" + "、".join(failed) if failed else "")
@@ -940,21 +954,22 @@ class MainWindow(QMainWindow):
             templates[path] = templates[key]
             return templates[key]
 
+        screen_size = get_primary_screen_physical_size()
         broken_tasks, small_regions = [], []
         for cfg in configs:
             template = _preload_template(cfg["image_path"])
             roi = cfg.get("search_region")
             if template is None:
                 broken_tasks.append(cfg["name"])
-            elif roi and (template.shape[1] > roi[2] or template.shape[0] > roi[3]):
+            elif image_engine.template_search_bounds(screen_size, template, roi) is None:
                 small_regions.append(cfg["name"])
         if broken_tasks or small_regions:
             if broken_tasks:
                 title, detail, hint = "图片无效", f"无法解码: {broken_tasks[0]}", "请重新上传或截图"
                 tip = f"以下任务的模板图片无法解码：{'、'.join(broken_tasks)}"
             else:
-                title, detail, hint = "识别范围过小", small_regions[0], "请重选或重置"
-                tip = f"以下任务的识别范围小于模板图片：{'、'.join(small_regions)}"
+                title, detail, hint = "识别范围过小", small_regions[0], "请重选范围或图片"
+                tip = f"以下任务在主屏内的有效识别范围小于模板图片：{'、'.join(small_regions)}"
             self.sidebar.status_line1.setText(title)
             self._set_sidebar_icon(1, "alert-triangle", CLR_STATUS_ERR)
             self.sidebar.status_line2.setText(detail)
@@ -994,8 +1009,11 @@ class MainWindow(QMainWindow):
                 if not img_path or not os.path.isfile(img_path):
                     warnings.append("条件三的图片文件未设置、不存在或已被移动，该条件将不会生效")
                     cond3["enabled"] = False
-                elif _preload_template(img_path) is None:
+                elif (stop_template := _preload_template(img_path)) is None:
                     warnings.append("条件三的图片文件无法解码，该条件将不会生效")
+                    cond3["enabled"] = False
+                elif image_engine.template_search_bounds(screen_size, stop_template) is None:
+                    warnings.append("条件三的图片大于主屏，该条件将不会生效")
                     cond3["enabled"] = False
             any_active_cond = any(
                 isinstance(effective_sc.get(k), dict) and effective_sc[k].get("enabled", False)
@@ -1046,8 +1064,8 @@ class MainWindow(QMainWindow):
         self._engine.finished.connect(lambda rid=run_id: self._on_engine_finished(rid))
         self._engine.stop_condition_triggered.connect(self._on_stop_condition_triggered)
         if hasattr(self, "_dashboard_page"):
-            self._engine.stats_updated.connect(self._on_engine_stats_routed)
-            self._engine.task_triggered.connect(self._on_engine_task_routed)
+            self._engine.stats_updated.connect(self._engine_results.on_stats)
+            self._engine.task_triggered.connect(self._engine_results.on_task)
             self._dashboard_page.on_engine_started()
 
         # 主线程同步重置侧边栏 3 行状态文本与图标（消除首帧跳变 FIX-02）
@@ -1101,6 +1119,8 @@ class MainWindow(QMainWindow):
         with getattr(engine, "task_result_lock", nullcontext()):
             self._disconnect_engine_signals(engine)
             engine.stop()
+        # 断连前已经入队的批次不在 final_* 余量中，必须赶在本轮结算和关窗保存前入账。
+        QCoreApplication.sendPostedEvents(self._engine_results, QEvent.Type.MetaCall)
         if engine.wait(3000):
             self._finalize_stopped_engine(engine)
             self._engine = None
@@ -1362,8 +1382,9 @@ class MainWindow(QMainWindow):
         self._task_cards.remove(card)
         card._is_deleting = True
         self._refresh_move_buttons()
-        self._validate_task_names()
+        # 先按原本的有效名称移除目标，再允许其他重名卡片使用刚释放的名字。
         self._refresh_stop_task_combo()
+        self._validate_task_names()
 
         # 阶段1: 透明度动画 1.0 → 0.0
         # 动态创建 opacity effect 替换 shadow（QGraphicsEffect 互斥）
@@ -1398,15 +1419,13 @@ class MainWindow(QMainWindow):
         opacity_anim.start(QPropertyAnimation.DeletionPolicy.DeleteWhenStopped)
         card._opacity_anim = opacity_anim
 
-    def _clear_tasks_no_anim(self) -> None:
-        """清空所有任务卡片（无动画，用于导入替换）."""
-        for card in self._task_cards:
-            if hasattr(card, "close_highlight_overlay"):
-                card.close_highlight_overlay()
+    def _discard_task_cards(self, cards: list[CollapsibleTaskCard]) -> None:
+        """只释放方案导入提交或回滚后不再使用的卡片，保留另一组控件的编辑状态。"""
+        for card in cards:
+            card.close_highlight_overlay()
+            card.hide()
             self._card_layout.removeWidget(card)
             card.deleteLater()
-        self._task_cards.clear()
-        self._refresh_move_buttons()
 
     def _move_task_up(self, card: CollapsibleTaskCard) -> None:
         if card not in self._task_cards or getattr(card, "_is_deleting", False):
@@ -1620,7 +1639,7 @@ class MainWindow(QMainWindow):
 
         raw_history = self._global_settings.get("stats_history", data.get("stats_history"))
         self._dashboard_page.load_stats_history(raw_history)
-        if self._dashboard_page._stats_load_failed:
+        if self._dashboard_page.stats_load_failed:
             # 兼容历史版本将统计放在根节点的格式，后续保存设置时原样保留。
             self._global_settings["stats_history"] = raw_history
             self._startup_config_warning = "部分历史统计无法读取，已保留原始数据。本次新增统计暂时无法保存，请先备份并检查配置。"

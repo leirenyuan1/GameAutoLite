@@ -128,6 +128,31 @@ def _is_solid_uint8(template: np.ndarray) -> bool:
     return h == 1 or cv2.norm(template[1:], template[:-1], cv2.NORM_INF) == 0
 
 
+def template_search_bounds(
+    image_size: tuple[int, int],
+    template: np.ndarray,
+    search_region: tuple[int, int, int, int] | list[int] | None = None,
+) -> tuple[int, int, int, int] | None:
+    """按图像宽高裁剪搜索范围，返回可容纳模板的切片边界 (左、上、右、下)。"""
+    width, height = image_size
+    left, top, right, bottom = 0, 0, width, height
+    if search_region is not None:
+        try:
+            x, y, w, h = search_region
+            if any(isinstance(v, bool) for v in (x, y, w, h)):
+                return None
+            # 先转为原生整数，避免字符串拼接和窄整数溢出。
+            x, y, w, h = map(int, (x, y, w, h))
+        except (TypeError, ValueError, OverflowError):
+            return None
+        left, top = max(0, x), max(0, y)
+        right, bottom = min(width, x + w), min(height, y + h)
+    th, tw = template.shape[:2]
+    if tw <= 0 or th <= 0 or right - left < tw or bottom - top < th:
+        return None
+    return left, top, right, bottom
+
+
 def find_best_match(
     screenshot: np.ndarray,
     template: np.ndarray,
@@ -143,32 +168,12 @@ def find_best_match(
         return None
 
     img_h, img_w = screenshot.shape[:2]
-    if search_region is not None:
-        try:
-            rx, ry, rw, rh = search_region
-            if any(isinstance(v, bool) for v in (rx, ry, rw, rh)):
-                return None
-            # 与任务卡片的坐标读取规则一致，避免字符串拼接或窄整数相加溢出。
-            rx, ry, rw, rh = map(int, (rx, ry, rw, rh))
-            x1 = max(0, min(rx, img_w))
-            y1 = max(0, min(ry, img_h))
-            x2 = max(0, min(rx + rw, img_w))
-            y2 = max(0, min(ry + rh, img_h))
-            if x2 <= x1 or y2 <= y1:
-                return None
-            crop = screenshot[y1:y2, x1:x2]
-            offset_x, offset_y = x1, y1
-        except Exception as e:
-            logger.error(f"search_region 解析异常: {e}")
-            return None
-    else:
-        crop = screenshot
-        offset_x, offset_y = 0, 0
-
-    th, tw = template.shape[:2]
-    ch, cw = crop.shape[:2]
-    if tw > cw or th > ch:
+    bounds = template_search_bounds((img_w, img_h), template, search_region)
+    if bounds is None:
         return None
+    offset_x, offset_y, right, bottom = bounds
+    crop = screenshot[offset_y:bottom, offset_x:right] if search_region is not None else screenshot
+    th, tw = template.shape[:2]
 
     try:
         if _is_solid_uint8(template):

@@ -159,6 +159,7 @@ def _bezier_move(tx: int, ty: int, speed: float = 1.0, stop_event=None) -> bool:
 
     with _high_res_timer():
         start_perf = time.perf_counter()
+        idx = 0
         last_idx = -1
 
         while True:
@@ -168,12 +169,9 @@ def _bezier_move(tx: int, ty: int, speed: float = 1.0, stop_event=None) -> bool:
             if elapsed >= total_time:
                 break
 
-            idx = 0
-            for j in range(num_samples - 1):
-                if elapsed >= total_time * cum_times[j]:
-                    idx = j + 1
-                else:
-                    break
+            # 单调时钟只需从上次位置向前追赶，跳帧时跨过所有已过期的采样点。
+            while idx < num_samples - 1 and elapsed >= total_time * cum_times[idx]:
+                idx += 1
 
             if idx != last_idx:
                 try:

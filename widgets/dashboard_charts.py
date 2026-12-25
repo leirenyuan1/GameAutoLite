@@ -10,13 +10,13 @@ from PyQt6.QtGui import (
     QColor, QFont, QLinearGradient, QMouseEvent, QPainter, QPainterPath, QPen,
 )
 from PyQt6.QtWidgets import (
-    QAbstractItemView, QApplication, QDialog, QFrame,
+    QAbstractItemView, QDialog, QFrame,
     QHBoxLayout, QHeaderView, QLabel,
     QLineEdit, QTableWidget, QTableWidgetItem, QToolTip, QVBoxLayout,
     QWidget,
 )
 
-from pages.utils import NoWheelComboBox, make_card
+from pages.utils import NoWheelComboBox, get_primary_screen_physical_size, make_card
 from styles.colors import (
     CLR_BTN_PRIMARY, CLR_CARD_BG, CLR_CARD_BORDER, CLR_CARD_HEADER,
     CLR_CONTENT_BG, CLR_SIDEBAR_ACT, CLR_TEXT_MAIN, CLR_TEXT_SUB,
@@ -40,18 +40,6 @@ class ScatterPoint:
 # ------------------------------------------------------------
 # 2. 坐标与视口纯函数定义
 # ------------------------------------------------------------
-def get_primary_screen_physical_size() -> tuple[int, int]:
-    """获取主屏物理像素尺寸 (sw_px, sh_px)，严格返回 2 元组，杜绝解包报错."""
-    screen = QApplication.primaryScreen()
-    if not screen:
-        return (1920, 1080)
-    geom = screen.geometry()
-    dpr = screen.devicePixelRatio()
-    sw = int(round(geom.width() * dpr))
-    sh = int(round(geom.height() * dpr))
-    return (max(1, sw), max(1, sh))
-
-
 def normalize_click_physical(tx: int, ty: int, sw_px: int, sh_px: int) -> tuple[float, float]:
     """物理像素归一化，严密 clamp 在 [0.0, 1.0]，内部防除零."""
     nx = min(1.0, max(0.0, float(tx) / max(1, float(sw_px))))

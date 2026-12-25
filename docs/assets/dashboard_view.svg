@@ -82,7 +82,7 @@
   <rect x="670" y="262" width="478" height="60" rx="8" fill="#FFFFFF" stroke="#D6E9FA"/>
   <text x="680" y="278" font-size="11" fill="#1A2B3C" font-weight="700">扫描性能</text>
   <text x="680" y="299" font-size="18" fill="#1A2B3C" font-weight="700">18.6 ms</text>
-  <text x="680" y="314" font-size="10" fill="#7A9AB8">速率: 53.8 轮/秒</text>
+  <text x="680" y="314" font-size="10" fill="#7A9AB8">理论扫描速率: 53.8 轮/秒</text>
   </g>
   <g id="task-ranking">
   <rect x="182" y="332" width="966" height="106" rx="8" fill="#FFFFFF" stroke="#D6E9FA"/>

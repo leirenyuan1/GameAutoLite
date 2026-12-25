@@ -11,22 +11,13 @@ from unittest.mock import Mock, patch
 
 
 class _FakeRequest:
-    def __init__(self, raw_http: bytes, broken_write: bool = False):
+    def __init__(self, raw_http: bytes):
         self._in = io.BytesIO(raw_http)
         self._out = io.BytesIO()
-        self._broken_write = broken_write
 
     def makefile(self, mode: str, *_args, **_kwargs):
         if "r" in mode:
             return self._in
-        if self._broken_write:
-            out = io.BytesIO()
-
-            def _raise_broken(_data):
-                raise BrokenPipeError("client disconnected")
-
-            out.write = _raise_broken  # type: ignore[method-assign]
-            return out
         return self._out
 
     def sendall(self, data: bytes):
@@ -73,7 +64,6 @@ class RemoteServerTests(unittest.TestCase):
         method: str = "GET",
         headers: dict | None = None,
         body: bytes = b"",
-        broken_write: bool = False,
     ) -> tuple[int, dict[str, str], bytes]:
         import remote_server
 
@@ -85,10 +75,8 @@ class RemoteServerTests(unittest.TestCase):
         for k, v in hdrs.items():
             head_lines.append(f"{k}: {v}")
         raw_req = ("\r\n".join(head_lines) + "\r\n\r\n").encode("utf-8") + body
-        req = _FakeRequest(raw_req, broken_write=broken_write)
+        req = _FakeRequest(raw_req)
         remote_server.StatusHandler(req, ("127.0.0.1", 54321), self.fake_server)
-        if broken_write:
-            return 0, {}, b""
         return _parse_http_response(req._out.getvalue())
 
     def test_auth_exempt_and_token_protected_routes(self):
@@ -141,12 +129,44 @@ class RemoteServerTests(unittest.TestCase):
             self.assertEqual(json.loads(raw.decode("utf-8"))["action"], "start")
             self.assertEqual(mock_invoke.call_args.args[1], "_handle_remote_action")
 
+    def test_invalid_toggle_request_never_dispatches_a_switch(self):
+        import remote_server
+
+        self.dummy_win._handle_remote_action = Mock()
+        auth = {"X-Auth-Token": self.fake_server.token}
+        with patch.object(remote_server.QMetaObject, "invokeMethod") as invoke:
+            for path, body, headers in (
+                ("/toggle?action=", b"", {}), ("/toggle?action=unknown", b"", {}),
+                ("/toggle", b'{"action": "stop"', {}), ("/toggle", b'{"action":false}', {}),
+                ("/toggle", b'[]', {}), ("/toggle", b'{}', {"Content-Length": "50"}),
+                ("/toggle", b"", {"Content-Length": "-1"}),
+                ("/toggle", b"", {"Content-Length": "invalid"}),
+                ("/toggle", b"", {"Content-Length": "4097"}),
+            ):
+                with self.subTest(path=path, body=body, headers=headers):
+                    code, _, _ = self._dispatch(path, "POST", auth | headers, body)
+                    self.assertEqual(code, 400)
+                    invoke.assert_not_called()
+            for path, body, expected in (
+                ("/toggle", b"", "toggle"), ("/toggle", b"{}", "toggle"),
+                ("/toggle?action=start", b'{"action":" STOP "}', "stop"),
+            ):
+                code, _, raw = self._dispatch(path, "POST", auth, body)
+                self.assertEqual(code, 200)
+                self.assertEqual(json.loads(raw)["action"], expected)
+            self.assertEqual(invoke.call_count, 3)
+
     def test_broken_pipe_during_write_is_swallowed_safely(self):
-        self._dispatch(
-            "/status",
-            headers={"X-Auth-Token": "secret-token-123"},
-            broken_write=True,
-        )
+        from remote_server import StatusHandler
+
+        # 默认无缓冲写入使用 sendall，第一次发响应头，第二次发正文。
+        for fail_at in (1, 2):
+            with self.subTest(fail_at=fail_at):
+                req = _FakeRequest(b"GET /ping HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                writes = [None] * (fail_at - 1) + [BrokenPipeError("client disconnected")]
+                with patch.object(req, "sendall", side_effect=writes) as send:
+                    StatusHandler(req, ("127.0.0.1", 54321), self.fake_server)
+                    self.assertEqual(send.call_count, fail_at)
 
     def test_ip_priority_ordering(self):
         import remote_server
@@ -309,22 +329,28 @@ class RemoteServerTests(unittest.TestCase):
         mocks = r"""
 const assert = require('assert').strict;
 const elements = {}, timers = new Map();
-const location = {hash: ''}, localStorage = {getItem: () => ''};
+const location = {hash: ''}, localStorage = {
+    getItem: () => '', setItem(key, value) { this[key] = value; }, removeItem(key) { delete this[key]; }
+};
 const document = {
     getElementById(id) { return elements[id] || (elements[id] = {style: {}}); },
     querySelectorAll() { return []; }
 };
 const setTimeout = (fn, ms) => { timers.set(ms, fn); return ms; };
 const clearTimeout = ms => timers.delete(ms);
+const polls = new Set();
+const setInterval = fn => { polls.add(fn); return fn; };
+const clearInterval = fn => polls.delete(fn);
 const flush = () => new Promise(resolve => setImmediate(resolve));
 let requests = 0, aborted = false;
 let AbortController = class { abort() { aborted = true; } };
 let body = () => Promise.resolve({});
-const fetch = async () => { requests++; return {ok: true, json: body, blob: body}; };
+let fetch = async () => { requests++; return {ok: true, json: body, blob: body}; };
 """
         checks = r"""
 (async () => {
     const btn = elements['toggle-btn'];
+    authState = 'valid';
     renderStatus({is_running: true});
     assert.equal(btn.className, 'btn btn-stop');
     toggleEngine();
@@ -353,6 +379,28 @@ const fetch = async () => { requests++; return {ok: true, json: body, blob: body
     await flush();
     assert(!statusInFlight && !timers.has(2000));
     assert(elements['status-bar'].textContent.includes('连接断开'));
+
+    // 连续提交时，较早的请求无论成功还是失败都不能改变当前连接。
+    const pending = [];
+    fetch = () => new Promise(resolve => pending.push(resolve));
+    const reply = running => ({ok: true, json: async () => ({is_running: running})});
+    const input = elements['token-input'];
+    input.value = 'first'; submitToken();
+    input.value = 'second'; submitToken();
+    pending[1](reply(true)); await flush();
+    pending[0]({ok: false, status: 401}); await flush();
+    assert.equal(localStorage.rm_token, 'second');
+    assert(authState === 'valid' && lastRunningState && polls.size === 1);
+    updateStatus(); loadScreenshot();
+    pending[2]({ok: false, status: 401}); await flush();
+    assert(authState === 'idle' && polls.size === 0);
+    input.value = 'third'; submitToken();
+    input.value = 'fourth'; submitToken();
+    pending[5]({ok: false, status: 401}); await flush();
+    pending[4](reply(false)); pending[3]({ok: true, blob: async () => new Blob(['old'])});
+    await flush();
+    assert(authState === 'idle' && polls.size === 0 && !localStorage.rm_token);
+    assert(!screenshotUrl && !elements['screenshot-btn'].disabled);
 })().catch(err => { console.error(err); process.exitCode = 1; });
 """
         result = subprocess.run(

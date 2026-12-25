@@ -45,17 +45,25 @@ class StatusHandler(BaseHTTPRequestHandler):
         if hasattr(self.request, "settimeout"):
             self.request.settimeout(10.0)
         super().setup()
-    
+
+    def handle(self):
+        # 标准库自行读请求、写响应头及错误页，这些步骤也可能遇到客户端断开。
+        try:
+            super().handle()
+        except ConnectionError:
+            self.close_connection = True
+
     def log_message(self, format, *args):
         """禁用默认日志输出"""
         pass
-    
+
     def _safe_write(self, data: bytes) -> bool:
         """安全写入响应体，客户端主动断连时静默退出."""
         try:
             self.wfile.write(data)
             return True
-        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+        except OSError:
+            self.close_connection = True
             return False
 
     def send_json(self, data, code=200):
@@ -110,6 +118,30 @@ class StatusHandler(BaseHTTPRequestHandler):
         else:
             self.send_error(404)
 
+    def _read_action(self, query: str) -> str:
+        """无动作的旧客户端仍可切换，明确给出的动作或请求体损坏时禁止执行。"""
+        def normalize(value: object) -> str:
+            action = value.strip().lower() if isinstance(value, str) else ""
+            if action in ("start", "stop", "toggle"):
+                return action
+            raise ValueError("无效的启停动作")
+
+        values = parse_qs(query, keep_blank_values=True).get("action")
+        action = normalize(values[-1]) if values else "toggle"
+        length = int(self.headers.get("Content-Length", "0"))
+        if not 0 <= length <= 4096:
+            raise ValueError("启停请求长度无效")
+        if length:
+            raw = self.rfile.read(length)
+            if len(raw) != length:
+                raise ValueError("启停请求不完整")
+            body = json.loads(raw.decode("utf-8"))
+            if not isinstance(body, dict):
+                raise ValueError("启停请求必须是对象")
+            if "action" in body:
+                action = normalize(body["action"])
+        return action
+
     def do_POST(self):
         parsed = urlparse(self.path)
         path = parsed.path
@@ -118,27 +150,13 @@ class StatusHandler(BaseHTTPRequestHandler):
             if not self._authorized():
                 self.send_unauthorized()
                 return
-            action = "toggle"
-            if parsed.query:
-                vals = parse_qs(parsed.query).get("action")
-                if vals:
-                    val = vals[-1].strip().lower()
-                    if val in ("start", "stop", "toggle"):
-                        action = val
             try:
-                content_len = int(self.headers.get("Content-Length", "0") or "0")
-            except ValueError:
-                content_len = 0
-            if 0 < content_len <= 4096:
-                try:
-                    raw_body = self.rfile.read(content_len)
-                    body = json.loads(raw_body.decode("utf-8"))
-                    if isinstance(body, dict):
-                        val = str(body.get("action", "")).strip().lower()
-                        if val in ("start", "stop", "toggle"):
-                            action = val
-                except Exception:
-                    pass
+                action = self._read_action(parsed.query)
+            except (ValueError, RecursionError):
+                self.send_json({"status": "error", "message": "启停请求无效，未执行操作"}, code=400)
+                return
+            except OSError:
+                return  # 客户端已断开或读取超时
             main_win = self.server.main_window
             if hasattr(main_win, "_handle_remote_action"):
                 QMetaObject.invokeMethod(

@@ -181,7 +181,7 @@ class _OverlayWidget(QWidget):
         if self._multi_mode:
             for i, (x, y, w, h) in enumerate(self._regions):
                 if self._bg_pixmap is not None:
-                    src_rect = QRect(int(x * ratio), int(y * ratio), int(w * ratio), int(h * ratio))
+                    src_rect = self._scaled_rect(x, y, w, h, ratio)
                     painter.drawPixmap(QRect(x, y, w, h), self._bg_pixmap, src_rect)
                 else:
                     painter.fillRect(x, y, w, h, QColor(0, 120, 255, 30))
@@ -197,7 +197,7 @@ class _OverlayWidget(QWidget):
             x, y, w, h = self._normalized_rect()
             if w > 0 and h > 0:
                 if self._bg_pixmap is not None:
-                    src_rect = QRect(int(x * ratio), int(y * ratio), int(w * ratio), int(h * ratio))
+                    src_rect = self._scaled_rect(x, y, w, h, ratio)
                     painter.drawPixmap(QRect(x, y, w, h), self._bg_pixmap, src_rect)
                 else:
                     painter.fillRect(x, y, w, h, QColor(255, 0, 0, 30))
@@ -309,8 +309,8 @@ class _OverlayWidget(QWidget):
 
         # HUD 文本：拖拽时显示当前划定物理尺寸，平时显示当前绝对物理坐标
         if self._dragging and self._start_pos is not None and self._end_pos is not None:
-            _, _, w, h = self._normalized_rect()
-            hud_text = f"{int(w * ratio)} × {int(h * ratio)}"
+            rect = self._scaled_rect(*self._normalized_rect(), ratio).intersected(QRect(0, 0, img_w, img_h))
+            hud_text = f"{rect.width()} × {rect.height()}"
         else:
             hud_text = f"({px}, {py})"
 
@@ -329,6 +329,12 @@ class _OverlayWidget(QWidget):
         # 拖到窗口外松开时，预览与最终选区均以窗口的有效范围为限。
         return QRect(x, y, w, h).intersected(self.rect()).getRect()
 
+    @staticmethod
+    def _scaled_rect(x: int, y: int, w: int, h: int, ratio: float) -> QRect:
+        """与准星一致，先换算两个端点再取差，避免分数缩放时少算一行或一列。"""
+        left, top = int(x * ratio), int(y * ratio)
+        return QRect(left, top, int((x + w) * ratio) - left, int((y + h) * ratio) - top)
+
     def _physical_region(self, x: int, y: int, w: int, h: int) -> tuple[int, int, int, int] | None:
         """单选、多选与切图共用物理边界；冻结失败时仍限制在当前窗口内。"""
         if w < 10 or h < 10:
@@ -338,7 +344,7 @@ class _OverlayWidget(QWidget):
             img_h, img_w = self._frozen_bgr.shape[:2]
         else:
             img_w, img_h = int(self.width() * ratio), int(self.height() * ratio)
-        rect = QRect(int(x * ratio), int(y * ratio), int(w * ratio), int(h * ratio))
+        rect = self._scaled_rect(x, y, w, h, ratio)
         clipped = rect.intersected(QRect(0, 0, img_w, img_h))
         return None if clipped.isEmpty() else clipped.getRect()
 

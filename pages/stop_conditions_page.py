@@ -384,20 +384,21 @@ class StopConditionsPage(QWidget):
     def refresh_task_combo(self, task_names: list[str], target: str | None = None) -> None:
         """按主窗口传入的任务名称刷新条件一目标列表。"""
         current = self.combo_stop_task.currentText() if target is None else target
+        # 首次添加任务可默认选择第一项。已有列表的空选择可能来自导入时缺失目标。
+        keep_empty = not current and self.combo_stop_task.count() > 0
         names = [name.strip() for name in task_names if isinstance(name, str) and name.strip()]
         self.combo_stop_task.clear()
         if names:
             self.combo_stop_task.addItems(names)
             self.combo_stop_task.setPlaceholderText("")
             index = self.combo_stop_task.findText(current)
-            if index >= 0:
+            if index >= 0 or keep_empty:
                 self.combo_stop_task.setCurrentIndex(index)
-            elif current and self.chk_stop_cond1.isChecked():
-                self.chk_stop_cond1.blockSignals(True)
-                self.chk_stop_cond1.setChecked(False)
-                self.chk_stop_cond1.blockSignals(False)
-                self.on_stop_cond1_toggled(False)
-                logger.warning(f"停止条件引用的任务「{current}」已不存在，已自动取消条件一勾选")
+            elif current:
+                self.combo_stop_task.setCurrentIndex(-1)
+                if self.chk_stop_cond1.isChecked():
+                    self.chk_stop_cond1.setChecked(False)
+                    logger.warning(f"停止条件引用的任务「{current}」已不存在，已自动取消条件一勾选")
         else:
             self.combo_stop_task.setPlaceholderText("暂无任务")
             if self.chk_stop_cond1.isChecked():
@@ -513,19 +514,13 @@ class StopConditionsPage(QWidget):
             self.edit_stop_exec_count.setText(str(count if count > 0 else 5))
             raw_name = tc.get("task_name")
             task_name = raw_name.strip() if isinstance(raw_name, str) else ""
-            if task_name:
-                index = self.combo_stop_task.findText(task_name)
-                if index >= 0:
-                    self.combo_stop_task.setCurrentIndex(index)
-                elif self.chk_stop_cond1.isChecked():
-                    self.chk_stop_cond1.blockSignals(True)
+            # 保留用户明确清空的目标。仅没有该字段的旧配置沿用首次默认选择。
+            if "task_name" in tc or self.chk_stop_cond1.isChecked():
+                index = self.combo_stop_task.findText(task_name) if task_name else -1
+                self.combo_stop_task.setCurrentIndex(index)
+                if index < 0 and self.chk_stop_cond1.isChecked():
                     self.chk_stop_cond1.setChecked(False)
-                    self.chk_stop_cond1.blockSignals(False)
                     logger.warning(f"停止条件引用的任务「{task_name}」不存在，已取消条件一勾选")
-            elif self.chk_stop_cond1.isChecked():
-                self.chk_stop_cond1.blockSignals(True)
-                self.chk_stop_cond1.setChecked(False)
-                self.chk_stop_cond1.blockSignals(False)
 
             raw_rl = sc.get("run_time_limit")
             rl = raw_rl if isinstance(raw_rl, dict) else {}

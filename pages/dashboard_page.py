@@ -16,6 +16,7 @@ from PyQt6.QtWidgets import (
     QPushButton, QScrollArea, QSizePolicy, QToolTip, QVBoxLayout, QWidget,
 )
 
+from pages.utils import get_primary_screen_physical_size
 from styles.colors import (
     CLR_BTN_PRIMARY, CLR_CARD_BORDER,
     CLR_CONTENT_BG, CLR_SIDEBAR_ACT, CLR_TEXT_MAIN, CLR_TEXT_SUB,
@@ -23,7 +24,7 @@ from styles.colors import (
 from styles.icons import button_icon, set_label_icon
 from styles.qss import get_tooltip_qss
 from widgets.dashboard_charts import (
-    ScatterPoint, get_primary_screen_physical_size, normalize_click_physical,
+    ScatterPoint, normalize_click_physical,
     has_task_activity, make_dashboard_card, TrendChartWidget,
     ClickScatterWidget, ClickScatterDialog, FullTaskStatsDialog,
 )
@@ -466,10 +467,10 @@ class DashboardPage(QScrollArea):
                         self._session["run_seconds"],
                         time.monotonic() - self._session_start_time,
                     )
-                self._update_kpi_display()
-                # 保持趋势图 X 轴随真实时间自然流淌 (即使长时间无匹配，时间刻度也不会冻结)
-                is_sess = (self._current_view_mode == "session")
-                self.trend_chart.update_data(self._trend_buckets, is_history=not is_sess)
+                # 历史视图不展示本轮数据，远程监控仍需每秒同步时长。
+                if self._current_view_mode == "session":
+                    self._update_kpi_display()
+                    self.trend_chart.update_data(self._trend_buckets)
                 if self._main_window and hasattr(self._main_window, "_update_remote_status_cache"):
                     self._main_window._update_remote_status_cache()
         except Exception as e:
@@ -512,14 +513,10 @@ class DashboardPage(QScrollArea):
 
         try:
             if raw is None:
-                self._stats_load_failed = False
-                self._refresh_logs_display()
-                return
-            if not isinstance(raw, dict):
-                self._stats_load_failed = True
-                logger.warning("历史数据非合法字典，标记加载失败以保护原有持久化数据。")
-                self._refresh_logs_display()
-                return
+                raw = {}
+            elif not isinstance(raw, dict):
+                malformed = True
+                raw = {}
             # 旧版本允许缺字段。已存在的容器结构异常时，仅展示能恢复的部分，禁止写回。
             ts = raw.get("task_stats", {})
             if not isinstance(ts, dict):
@@ -672,7 +669,8 @@ class DashboardPage(QScrollArea):
                 self._history["total_scan_cost_ms"] += cost
                 if self._main_window and hasattr(self._main_window, "_save_config"):
                     self._main_window._save_config()
-            self._update_kpi_display()
+            if not self._running or self._current_view_mode == "session":
+                self._update_kpi_display()
         except Exception as e:
             logger.error(f"更新统计异常: {e}")
 
@@ -1019,7 +1017,9 @@ class DashboardPage(QScrollArea):
                 font_name.setPixelSize(11)
                 font_name.setWeight(QFont.Weight.Normal if is_other else QFont.Weight.Bold)
                 elided_name = QFontMetrics(font_name).elidedText(name, Qt.TextElideMode.ElideRight, avail_w)
-                lbl_name = QLabel(elided_name)
+                lbl_name = QLabel()
+                lbl_name.setTextFormat(Qt.TextFormat.PlainText)
+                lbl_name.setText(elided_name)
                 lbl_name.setFont(font_name)
                 lbl_name.setMaximumWidth(avail_w)
                 name_clr = CLR_TEXT_SUB if is_other else CLR_TEXT_MAIN
@@ -1156,6 +1156,7 @@ class DashboardPage(QScrollArea):
                 font_n.setPixelSize(11)
                 font_n.setWeight(QFont.Weight.Normal if is_other else QFont.Weight.Bold)
                 lbl_n = QLabel()
+                lbl_n.setTextFormat(Qt.TextFormat.PlainText)
                 lbl_n.setFont(font_n)
                 lbl_n.setText(QFontMetrics(font_n).elidedText(name, Qt.TextElideMode.ElideRight, 92))
                 lbl_n.setFixedWidth(95)
@@ -1256,9 +1257,10 @@ class DashboardPage(QScrollArea):
         """只暂换导出所需的历史模型，保存成功后再清空本轮数据和界面。"""
         if not self._can_clear_stats():
             return False
+        # 历史模型会整体换成新对象，无需复制全量任务。保存时的改名校验可能修改本轮数据。
         previous = (
-            copy.deepcopy(self._history),
-            collections.deque(self._history_logs, maxlen=50),
+            self._history,
+            self._history_logs,
             self._stats_load_failed,
             copy.deepcopy(self._session),
             collections.deque(self._session_logs, maxlen=50),

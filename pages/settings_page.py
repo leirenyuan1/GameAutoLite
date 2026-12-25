@@ -26,6 +26,8 @@ if TYPE_CHECKING:
 
 
 logger = logging.getLogger(__name__)
+SPEED_OPTIONS = (0.5, 0.75, 1.0, 1.25, 1.5, 2.0)
+DEFAULT_SPEED_INDEX = SPEED_OPTIONS.index(1.0)
 
 
 class SettingsPage(QWidget):
@@ -118,7 +120,7 @@ class SettingsPage(QWidget):
         # 分组 2 — 鼠标速度
         speed_card, speed_layout = make_settings_card("鼠标速度")
 
-        speed_options = ["0.5X", "0.75X", "1.0X", "1.25X", "1.5X", "2.0X"]
+        speed_options = [f"{value}X" for value in SPEED_OPTIONS]
 
         speed_row = QHBoxLayout()
         speed_row.setContentsMargins(0, 0, 0, 0)  # 保持原值，由 card_layout.setSpacing(6) 统一控制间距
@@ -131,7 +133,7 @@ class SettingsPage(QWidget):
 
         self.combo_move_speed = NoWheelComboBox()
         self.combo_move_speed.addItems(speed_options)
-        self.combo_move_speed.setCurrentIndex(2)
+        self.combo_move_speed.setCurrentIndex(DEFAULT_SPEED_INDEX)
         self.combo_move_speed.setMinimumWidth(80)
         self.combo_move_speed.setMaximumWidth(120)
         self.combo_move_speed.setSizePolicy(
@@ -155,7 +157,7 @@ class SettingsPage(QWidget):
 
         self.combo_click_speed = NoWheelComboBox()
         self.combo_click_speed.addItems(speed_options)
-        self.combo_click_speed.setCurrentIndex(2)
+        self.combo_click_speed.setCurrentIndex(DEFAULT_SPEED_INDEX)
         self.combo_click_speed.setMinimumWidth(80)
         self.combo_click_speed.setMaximumWidth(120)
         self.combo_click_speed.setSizePolicy(
@@ -484,14 +486,13 @@ class SettingsPage(QWidget):
         if not isinstance(global_settings, dict):
             return
 
-        speed_options = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
         move_index = self.combo_move_speed.currentIndex()
         click_index = self.combo_click_speed.currentIndex()
         scan_value = safe_int(self.edit_scan_interval.text(), 200)
         global_settings.update({
             "scan_interval": max(0, min(10000, scan_value)),
-            "move_speed": speed_options[move_index] if 0 <= move_index < len(speed_options) else 1.0,
-            "click_speed": speed_options[click_index] if 0 <= click_index < len(speed_options) else 1.0,
+            "move_speed": SPEED_OPTIONS[move_index] if 0 <= move_index < len(SPEED_OPTIONS) else 1.0,
+            "click_speed": SPEED_OPTIONS[click_index] if 0 <= click_index < len(SPEED_OPTIONS) else 1.0,
             "always_on_top": bool(self.chk_top.isChecked()),
             "auto_minimize": bool(self.chk_auto_minimize.isChecked()),
             "show_floating_widget": bool(self.chk_floating.isChecked()),
@@ -567,18 +568,13 @@ class SettingsPage(QWidget):
         scan_value = safe_int(raw_scan, 200)
         self.edit_scan_interval.setText(str(max(0, min(10000, scan_value))))
 
-        speed_options = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
         def _speed_index(value) -> int:
             if isinstance(value, bool) or value is None:
-                return 2
+                return DEFAULT_SPEED_INDEX
             try:
-                numeric = float(value)
+                return SPEED_OPTIONS.index(float(value))
             except (ValueError, TypeError, OverflowError):
-                return 2
-            for index, option in enumerate(speed_options):
-                if numeric == option:
-                    return index
-            return 2
+                return DEFAULT_SPEED_INDEX
 
         self.combo_move_speed.setCurrentIndex(_speed_index(global_settings.get("move_speed", 1.0)))
         self.combo_click_speed.setCurrentIndex(_speed_index(global_settings.get("click_speed", 1.0)))

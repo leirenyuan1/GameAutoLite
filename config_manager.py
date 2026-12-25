@@ -225,6 +225,15 @@ def _backup_corrupt_config() -> str | None:
         return None
 
 
+def _read_json_file(path: str) -> object:
+    """兼容 Windows 编辑器保存的 UTF-8 BOM，嵌套过深时按格式错误处理。"""
+    with open(path, "r", encoding="utf-8-sig") as f:
+        try:
+            return json.load(f)
+        except RecursionError as exc:
+            raise ValueError("JSON 嵌套层级过深，无法读取。") from exc
+
+
 def load_config_status() -> tuple[dict | None, str | None, bool]:
     """
     从 config.json 读取配置，返回 (data_dict, warning_msg, protect_existing)。
@@ -232,8 +241,7 @@ def load_config_status() -> tuple[dict | None, str | None, bool]:
     通知调用方禁止在本次会话中自动覆盖磁盘上的原配置文件。
     """
     try:
-        with open(CONFIG_FILE, "r", encoding="utf-8") as f:
-            data = json.load(f)
+        data = _read_json_file(CONFIG_FILE)
         if not isinstance(data, dict):
             raise ValueError("配置文件根节点不是字典对象")
         _resolve_config_images(data)
@@ -248,7 +256,7 @@ def load_config_status() -> tuple[dict | None, str | None, bool]:
             f"无法读取配置文件（{e}），已临时使用默认配置并暂停自动保存以保护原文件，请检查文件权限或是否被其他程序占用。",
             True,
         )
-    except (json.JSONDecodeError, UnicodeDecodeError, ValueError) as e:
+    except ValueError as e:
         logger.error(f"加载配置失败: {e}")
         bak_path = _backup_corrupt_config()
         if bak_path:
@@ -269,15 +277,6 @@ def load_config_result() -> tuple[dict | None, str | None]:
     return data, warn
 
 
-def load_config() -> dict | None:
-    """
-    从 config.json 读取配置，返回原始 dict。
-    文件不存在或解析失败返回 None（调用方负责处理默认值）。
-    """
-    data, _ = load_config_result()
-    return data
-
-
 def export_scheme(
     task_cards_data: list[dict],
     stop_conditions: dict,
@@ -287,19 +286,28 @@ def export_scheme(
     将任务卡片数据 + 停止条件 + 停止图片序列化为可写入 .galt 文件的 dict。
     调用方负责弹文件对话框和写磁盘。
     """
+    encoded_images: dict[str, str | None] = {}
+
+    def embed_image(target: dict, path: str | None, prefix: str = "") -> None:
+        if not isinstance(path, str) or not path:
+            return
+        if path not in encoded_images:
+            if not os.path.isfile(path):
+                return
+            try:
+                with open(path, "rb") as img_f:
+                    encoded_images[path] = base64.b64encode(img_f.read()).decode("ascii")
+            except OSError as exc:
+                logger.warning("导出时无法读取图片 (%s): %s", path, exc)
+                encoded_images[path] = None
+        target[prefix + "image_filename"] = os.path.basename(path)
+        if encoded_images[path] is not None:
+            target[prefix + "image_data"] = encoded_images[path]
+
     data = []
     for task_data in task_cards_data:
         task_data = dict(task_data)  # 浅拷贝，不污染调用方传入的原始 dict
-        img_path = task_data.pop("image_path", "")
-        if isinstance(img_path, str) and img_path and os.path.isfile(img_path):
-            task_data["image_filename"] = os.path.basename(img_path)
-            try:
-                with open(img_path, "rb") as img_f:
-                    task_data["image_data"] = base64.b64encode(
-                        img_f.read()
-                    ).decode("utf-8")
-            except Exception:
-                pass
+        embed_image(task_data, task_data.pop("image_path", ""))
         data.append(task_data)
 
     export_obj: dict = {"tasks": data}
@@ -311,15 +319,7 @@ def export_scheme(
         }
     export_obj["stop_conditions"] = sc
 
-    if isinstance(stop_image_path, str) and stop_image_path and os.path.isfile(stop_image_path):
-        export_obj["stop_image_filename"] = os.path.basename(stop_image_path)
-        try:
-            with open(stop_image_path, "rb") as img_f:
-                export_obj["stop_image_data"] = base64.b64encode(
-                    img_f.read()
-                ).decode("utf-8")
-        except Exception:
-            pass
+    embed_image(export_obj, stop_image_path, "stop_")
 
     return export_obj
 
@@ -336,8 +336,7 @@ def parse_scheme_file(path: str) -> tuple[list[dict], dict | None, str, str]:
       (tasks_data, stop_conditions, stop_image_filename, stop_image_data)
     解析失败抛出异常，由调用方捕获并弹错误对话框。
     """
-    with open(path, "r", encoding="utf-8") as f:
-        data = json.load(f)
+    data = _read_json_file(path)
 
     if isinstance(data, dict):
         if data.get("format") == "GameAutoLite browser demo":

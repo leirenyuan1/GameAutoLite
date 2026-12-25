@@ -126,6 +126,53 @@ class ConfigAndSchemeTests(unittest.TestCase):
         baks = [fn for fn in os.listdir(self.tmp) if ".corrupt." in fn and fn.endswith(".bak")]
         self.assertEqual(len(baks), 1)
 
+    def test_utf8_bom_is_accepted_for_configs_and_schemes(self):
+        import config_manager
+
+        tasks = [{"name": "保留任务"}]
+        scheme = os.path.join(self.tmp, "旧方案.galt")
+        for path in (self.cfg_path, scheme):
+            with open(path, "w", encoding="utf-8-sig") as f:
+                json.dump({"tasks": tasks}, f, ensure_ascii=False)
+        self.assertEqual(config_manager.load_config_status(), ({"tasks": tasks}, None, False))
+        self.assertEqual(config_manager.parse_scheme_file(scheme)[0], tasks)
+        self.assertFalse(any(".corrupt." in name for name in os.listdir(self.tmp)))
+
+    def test_excessive_json_nesting_uses_existing_corrupt_file_protection(self):
+        import config_manager
+
+        with open(self.cfg_path, "w", encoding="utf-8") as f:
+            f.write("[" * 3000 + "]" * 3000)
+        with patch.object(config_manager, "_backup_corrupt_config", return_value=None):
+            data, warning, blocked = config_manager.load_config_status()
+        self.assertIsNone(data)
+        self.assertTrue(blocked)
+        self.assertIn("损坏", warning)
+        with self.assertRaisesRegex(ValueError, "嵌套"):
+            config_manager.parse_scheme_file(self.cfg_path)
+
+    def test_captures_never_overwrite_an_existing_timestamp(self):
+        import numpy as np
+        from pages import utils
+
+        window = Mock()
+        frame = np.full((8, 8, 3), 20, dtype=np.uint8)
+        with patch.object(utils.time, "time", return_value=1700000000), \
+             patch.object(utils.overlay_selector, "get_region_with_image", return_value=((0, 0, 8, 8), frame)):
+            for prefix in ("capture", "stop_capture"):
+                first = utils.capture_screen_region_image(window, "", prefix, self.shots_dir)
+                with open(first, "rb") as f:
+                    original = f.read()
+                frame[:] += 20
+                second = utils.capture_screen_region_image(window, "", prefix, self.shots_dir)
+                self.assertNotEqual(first, second)
+                self.assertRegex(os.path.basename(second), rf"^{prefix}_\d{{13}}\.png$")
+                with open(first, "rb") as f:
+                    self.assertEqual(f.read(), original)
+                with open(second, "rb") as f:
+                    self.assertNotEqual(f.read(), original)
+        self.assertEqual(window.restore_after_selection.call_count, 4)
+
     def test_missing_image_path_preserved_across_load_and_save(self):
         from widgets.task_card import CollapsibleTaskCard
         from pages.stop_conditions_page import StopConditionsPage
@@ -473,7 +520,10 @@ class ConfigAndSchemeTests(unittest.TestCase):
         old = win._task_cards[0]
         mixed = {"tasks": [{"name": "新任务"}, {}, 7]}
         with patch.object(win, "_save_config") as save:
-            for invalid in ({}, {"other": 1}, {"name": "  "}):
+            for invalid in ({}, {"other": 1}, {"name": "  "}, {"enabled": {}}, {"threshold": []},
+                            {"region": "错误"}, {"regions": [[]]}, {"delay_min": "错误"},
+                            {"cooldown": -1}, {"cooldown": -0.5}, {"min_delay": 10.5},
+                            {"click_count": 0}, {"click_count": 2.5}, {"threshold": "NaN"}):
                 self.assertIn("导入失败", self._import(win, {"tasks": [invalid]}))
             for sc in (42, [], {"run_time_limit": "损坏"}, {"image_match_stop": []}):
                 self.assertIn("导入失败", self._import(win, {"tasks": [{"name": "新任务"}], "stop_conditions": sc}))
@@ -489,6 +539,43 @@ class ConfigAndSchemeTests(unittest.TestCase):
         self.assertTrue(old.btn_down.isEnabled())
         self.assertFalse(win._task_cards[1].btn_down.isEnabled())
 
+    def test_only_legacy_click_mode_is_still_a_valid_task(self):
+        win = self._window()
+        self.assertNotIn("导入失败", self._import(win, [{"click_mode": "double"}]))
+        self.assertEqual(win._task_cards[0].to_dict()["click_count"], 2)
+        self.assertNotIn("导入失败", self._import(win, [{"min_delay": "42"}, {"threshold": 0.86}]))
+        self.assertEqual(win._task_cards[0].to_dict()["delay_min"], 42)
+        self.assertEqual(win._task_cards[1].to_dict()["threshold"], 86)
+
+    def test_shared_image_is_encoded_and_validated_once_per_operation(self):
+        import config_manager
+        from pages import scheme_io
+
+        win = self._window()
+        path = config_manager.store_image_bytes("重复.png", _make_png_bytes())
+        win._task_cards[0]._image_path = path
+        win._add_task({"name": "任务2", "image_path": path})
+        win._stop_image_path = path
+        dest = os.path.join(self.tmp, "重复.galt")
+        with patch.object(scheme_io.QFileDialog, "getSaveFileName", return_value=(dest, "")), \
+             patch.object(scheme_io, "exec_msgbox_centered"), \
+             patch.object(base64, "b64encode", wraps=base64.b64encode) as encode, \
+             patch.object(scheme_io.cv2, "imdecode", wraps=scheme_io.cv2.imdecode) as decode:
+            win._on_export()
+            self.assertEqual(encode.call_count, 1)
+            self.assertEqual(decode.call_count, 1)
+            with open(dest, encoding="utf-8") as f:
+                exported = json.load(f)
+            for task in exported["tasks"]:
+                self.assertEqual(task["image_data"], exported["stop_image_data"])
+            old_cards = win._task_cards.copy()
+            self.assertNotIn("导入失败", self._import(win, exported))
+            self.assertEqual(decode.call_count, 2)
+            self.assertEqual([win._card_layout.indexOf(c) for c in old_cards], [-1, -1])
+            self.assertEqual([win._card_layout.indexOf(c) for c in win._task_cards], [0, 1])
+            self.assertEqual([c._image_path for c in win._task_cards], [path, path])
+            self.assertEqual(win._stop_image_path, path)
+
     def test_import_save_failure_restores_tasks_stop_settings_and_move_buttons(self):
         import main_window
 
@@ -502,12 +589,19 @@ class ConfigAndSchemeTests(unittest.TestCase):
             saved = f.read()
         before = [c.to_dict() for c in win._task_cards]
         stop = win._collect_stop_conditions()
+        win.chk_stop_cond3.setChecked(True)  # 用户还没选择图片，配置快照里会被标成禁用。
+        cards = win._task_cards.copy()
+        expanded = [c._expanded for c in cards]
         with patch.object(main_window, "save_config", return_value=False):
             for mode in ("替换", "新增"):
                 messages = self._import(win, {"tasks": [{"name": "导入项"}],
                                               "stop_conditions": {"enabled": True}}, mode)
                 self.assertIn("已恢复", messages)
+                self.assertEqual(win._task_cards, cards)
+                self.assertEqual([win._card_layout.indexOf(card) for card in cards], [0, 1])
                 self.assertEqual([c.to_dict() for c in win._task_cards], before)
+                self.assertEqual([c._expanded for c in win._task_cards], expanded)
+                self.assertTrue(win.chk_stop_cond3.isChecked())
                 self.assertEqual(win._collect_stop_conditions(), stop)
                 self.assertEqual(win._global_settings["stop_conditions"], stop)
                 self.assertFalse(win._task_cards[0].btn_up.isEnabled())
@@ -571,6 +665,33 @@ class ConfigAndSchemeTests(unittest.TestCase):
         self._import(win, [{"name": "旧任务", "image_filename": "old.png"}])
         self.assertEqual(win._task_cards[0]._image_path, old_image)
 
+    def test_missing_image_requires_confirmation_before_overwriting_scheme(self):
+        from pages import scheme_io
+
+        win = self._window()
+        win._task_cards[0]._image_path = os.path.join(self.tmp, "已移走.png")
+        dest = os.path.join(self.tmp, "备份.galt")
+        with open(dest, "w", encoding="utf-8") as f:
+            f.write("原方案")
+
+        def accept(_win, msg):
+            if msg.windowTitle() == "方案图片不完整":
+                self.assertEqual(msg.defaultButton().text(), "取消")
+                button = next(b for b in msg.buttons() if b.text() == "仍然覆盖")
+                self.stack.enter_context(patch.object(msg, "clickedButton", return_value=button))
+
+        with patch.object(scheme_io.QFileDialog, "getSaveFileName", return_value=(dest, "")), \
+             patch.object(scheme_io, "exec_msgbox_centered") as message:
+            win._on_export()
+            self.assertEqual(message.call_args.args[1].windowTitle(), "方案图片不完整")
+            with open(dest, encoding="utf-8") as f:
+                self.assertEqual(f.read(), "原方案")
+            message.side_effect = accept
+            win._on_export()
+            self.assertEqual(message.call_args.args[1].windowTitle(), "导出成功")
+            with open(dest, encoding="utf-8") as f:
+                self.assertNotIn("image_data", json.load(f)["tasks"][0])
+
     def test_export_corrupt_task_or_stop_image_preserves_existing_scheme(self):
         from pages import scheme_io
 
@@ -613,6 +734,13 @@ class ConfigAndSchemeTests(unittest.TestCase):
         self.assertIn("找不到停止条件一", messages)
         self.assertFalse(win.chk_stop_cond1.isChecked())
         self.assertEqual(win._collect_stop_conditions()["task_exec_count"]["task_name"], "")
+        win.chk_stop_cond1.setChecked(True)
+        win._refresh_stop_task_combo()
+        self.assertEqual(win.combo_stop_task.currentIndex(), -1)
+        self.assertFalse(win._collect_stop_conditions()["task_exec_count"]["enabled"])
+        restored = self._window()
+        self.assertEqual(restored.combo_stop_task.currentIndex(), -1)
+        self.assertFalse(restored.chk_stop_cond1.isChecked())
 
 
 if __name__ == "__main__":

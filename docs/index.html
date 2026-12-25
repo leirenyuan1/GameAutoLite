@@ -410,7 +410,11 @@ const appState = {
 // Resource handles are not a second domain model. Each owner cancels only its own work.
 const lifecycle = {engine:{timers:new Set(),frames:new Set()},service:{timers:new Set()},phone:{timers:new Set()},ui:new Map(),backup:{generation:0},canvas:{frame:0,observer:null,dprQuery:null,dprListener:null,lastDraw:0},dashboard:{observer:null,dpr:0,bound:false}};
 const clamp = (value,low,high) => Math.max(low,Math.min(high,value));
-function numeric(value,fallback,low,high) { const n=Number(value); return value==='' || typeof value==='boolean' || !Number.isFinite(n) ? fallback : clamp(n,low,high); }
+const record=value=>!!value && typeof value==='object' && !Array.isArray(value);
+function numeric(value,fallback,low,high) {
+  if(typeof value!=='number' && (typeof value!=='string' || !value.trim()))return fallback;
+  const n=Number(value);return Number.isFinite(n)?clamp(n,low,high):fallback;
+}
 function uid() { return 'task-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,9); }
 function targetById(id) { return appState.game.targets.find(t => t.id===id); }
 function taskById(id) { return appState.tasks.find(t => t.id===id); }
@@ -426,8 +430,12 @@ function renderStorage() {
     storage.mode==='memory' ? '配置仅保存在内存（存储不可用或写入失败）' : '配置自动保存在本浏览器';
 }
 function allowStorageReplacement(storage) {
-  // 用户已确认重置或恢复备份，才允许替换无法读取的原始记录。
-  if(storage.lastError==='InvalidData'){storage.mode='persistent';storage.lastError='';}
+  // 确认清空、重置或恢复后重新尝试写入，存储空间可能已经释放。
+  storage.mode='persistent';storage.lastError='';
+}
+function showStorageResult(message,includeConfig=true) {
+  const temporary=appState.stats.storage.mode==='memory' || (includeConfig && appState.storage.mode==='memory');
+  showToast(temporary?message+' 浏览器未能保存全部更改，刷新后可能恢复旧数据。':message);
 }
 function useMemory(error) { appState.storage.mode='memory'; appState.storage.lastError=String(error && error.name || error || 'StorageError'); renderStorage(); }
 function persistConfig() {
@@ -449,8 +457,10 @@ function loadConfig(rawOverride,apply=true) {
     stop.taskId=tasks[0].id;const prepared={tasks,settings,stop};
     if(apply){Object.assign(appState,prepared);renderStorage();}return prepared;
   }
+  if(apply && rawOverride===undefined &&
+     (!record(config.settings) || !record(config.stop) || !config.tasks.every(record)))useMemory('InvalidData');
   const used=new Set();
-  const tasks=config.tasks.filter(t => t && typeof t==='object' && !Array.isArray(t)).map(rawTask => {
+  const tasks=config.tasks.filter(record).map(rawTask => {
     const task=newTask(typeof rawTask.name==='string' ? rawTask.name : '');
     if(typeof rawTask.id==='string' && /^task-[a-zA-Z0-9-]+$/.test(rawTask.id) && !used.has(rawTask.id)) task.id=rawTask.id;
     used.add(task.id);
@@ -462,14 +472,14 @@ function loadConfig(rawOverride,apply=true) {
     task.delayMax=Math.max(task.delayMin,task.delayMax); task.cooldownMax=Math.max(task.cooldownMin,task.cooldownMax);
     task.roi=safeRect(rawTask.roi); task.region=safeRect(rawTask.region); return task;
   });
-  const rawSettings=config.settings && typeof config.settings==='object' ? config.settings : {};
+  const rawSettings=record(config.settings)?config.settings:{};
   ['hotkeys','alwaysTop','autoMinimize','floating','alwaysFloating'].forEach(k => { if(typeof rawSettings[k]==='boolean') settings[k]=rawSettings[k]; });
   // Match the desktop conflict rule: always-visible wins over minimized-only.
   if(settings.alwaysFloating) settings.floating=false;
   settings.scanInterval=Math.round(numeric(rawSettings.scanInterval,200,0,10000));
   settings.opacity=Math.round(numeric(rawSettings.opacity,100,30,100));
   ['moveSpeed','clickSpeed'].forEach(k => { if([.5,.75,1,1.25,1.5,2].includes(rawSettings[k])) settings[k]=rawSettings[k]; });
-  const rawStop=config.stop && typeof config.stop==='object' ? config.stop : {};
+  const rawStop=record(config.stop)?config.stop:{};
   ['enabled','countEnabled','timeEnabled'].forEach(k => { if(typeof rawStop[k]==='boolean') stop[k]=rawStop[k]; });
   stop.count=Math.round(numeric(rawStop.count,5,1,999999));stop.minutes=numeric(rawStop.minutes,10,.01,9999);
   // 允许保存尚未选定目标的次数条件，启动时再校验，避免恢复后悄悄关闭条件。
@@ -485,7 +495,10 @@ function scheduleUI(key,delay,callback) {
 function cancelUI(key) { const ticket=lifecycle.ui.get(key); if(ticket) clearTimeout(ticket.handle); lifecycle.ui.delete(key); }
 function showToast(message) { appState.ui.toast=message; $('toast').textContent=message; $('toast').hidden=false; scheduleUI('toast',2600,() => { appState.ui.toast=null; $('toast').hidden=true; }); }
 function normalizeTaskName(name) { return name.trim(); }
-function nextName(base='任务') { let n=1; while(appState.tasks.some(t => normalizeTaskName(t.name)===base+n)) n++; return base+n; }
+function nextName(base='任务') {
+  const names=new Set(appState.tasks.map(task=>normalizeTaskName(task.name)));
+  let n=1;while(names.has(base+n))n++;return base+n;
+}
 function copiedTaskName(source) {
   const base=normalizeTaskName(source).replace(/\(\d+\)$/,'').trim()||'任务';
   const names=new Set(appState.tasks.map(t=>normalizeTaskName(t.name)));
@@ -543,7 +556,7 @@ function applyLocks() {
   $('import-scheme').disabled=locked;
   $('import-backup').disabled=locked;
   $$('.task-card').forEach((el,index) => {
-    const task=taskById(el.dataset.taskId);
+    const task=appState.tasks[index]; // renderTasks 按任务列表顺序生成卡片。
     $$('input,select,button',el).forEach(c => {
       const a=c.dataset.action;
       c.disabled=c.hasAttribute('data-demo-unsupported') || (a==='collapse' ? false : locked || (a==='up' && index===0) || (a==='down' && index===appState.tasks.length-1) || (a==='region' && task.clickOnMatch) || (a==='reset-roi' && !task.roiEnabled));
@@ -592,7 +605,11 @@ function renderRuntime(heartbeatOnly=false) {
   const captionText=(captions[e.action]||'等待启动')+' · 所有鼠标动作仅在此画布内绘制';
   const captionEl=$('action-caption'); if(captionEl.textContent!==captionText) captionEl.textContent=captionText;
   $('live-duration').textContent=duration(elapsedMs()); $('live-triggers').textContent=e.runTriggers; $('live-clicks').textContent=e.runClicks;
-  if(appState.ui.page==='dashboard'){if(heartbeatOnly)renderDashboardKpi();else renderDashboard();}
+  if(appState.ui.page==='dashboard'){
+    // 排行和流水由统计事件更新，状态变化只刷新数值。无新点击时也要让趋势窗口向前走。
+    renderDashboardKpi();
+    if(e.running && appState.stats.mode==='session' && lifecycle.dashboard.trendMinute!==Math.floor(Date.now()/60000))drawTrend();
+  }
 }
 function navigate(page) {
   if(!['tasks','stop','settings','remote','dashboard'].includes(page)) return;
@@ -897,8 +914,10 @@ function startEngine() {
   if(e.running) return false;
   commitActiveInput();
   if(appState.ui.selection){showToast('请先完成或取消画布选区。');return false;}
-  e.stopReason=null;e.detail={};
   const stop=appState.stop;
+  if(stop.enabled && !stop.countEnabled && !stop.timeEnabled &&
+     !window.confirm('已启用停止条件，但未选择任何条件。是否仍以「无停止条件」继续运行？'))return false;
+  e.stopReason=null;e.detail={};
   if(stop.enabled && stop.countEnabled){
     const target=taskById(stop.taskId);
     let reason='';
@@ -1009,7 +1028,8 @@ function performClick(generation,task,region,result,index) {
     g.ripples.push({x:g.pointer.x,y:g.pointer.y,at:now,manual:false});
     g.lastAction={generation,taskId:task.id,point:{x:g.pointer.x,y:g.pointer.y},dwell,at:performance.now()};
     emitEngineEvent('click',{taskId:task.id,index,score:result.score,point:{...g.lastAction.point}});
-    if(!engineIsCurrent(generation)) return;
+    // 松开时已完成最后一次点击。即使更新统计耗时跨过期限，也应先记完整触发。
+    if(!e.running || e.generation!==generation) return;
     if(index+1<task.clicks){const interval=randomBetween(60,140)/appState.settings.clickSpeed;e.action='micro';engineLater(generation,interval,() => animateMotion(generation,region,() => performClick(generation,task,region,result,index+1),true));return;}
     e.runTriggers++;e.taskCounts[task.id]=(e.taskCounts[task.id]||0)+1;
     emitEngineEvent('task-complete',{taskId:task.id,name:task.name,score:result.score,clicks:task.clicks});
@@ -1177,6 +1197,7 @@ function setPhoneFrequency(frequency) {
   appState.phone.frequency=Number(frequency);$$('[data-frequency]').forEach(el => el.classList.toggle('active',Number(el.dataset.frequency)===appState.phone.frequency));if(phoneAuthorized())restartPhonePolling();
 }
 // Part 2 · Statistics scopes and independent persistence.
+const MAX_POINTS=2000,MAX_LOGS=50;
 function emptyStatsScope(id=null) {return {id,tasks:Object.create(null),runMs:0,scans:0,costMs:0,runs:0,points:[],logs:[],lastSequence:0,settled:true};}
 function validStatsRow(row) {
   if(!row || typeof row!=='object' || Array.isArray(row) || !Number.isSafeInteger(row.matches) || !Number.isSafeInteger(row.clicks) || row.matches<0 || row.clicks<row.matches)return false;
@@ -1196,17 +1217,17 @@ function logTime(at,iso=false) {
 }
 function sanitizeStatsScope(raw) {
   const scope=emptyStatsScope(typeof raw?.id==='string'?raw.id:null);
-  if(!raw || typeof raw!=='object')return scope;
+  if(!record(raw))return scope;
   for(const key of ['runMs','costMs'])scope[key]=numeric(raw[key],0,0,Number.MAX_SAFE_INTEGER);
   for(const key of ['scans','runs','lastSequence'])scope[key]=Math.floor(numeric(raw[key],0,0,Number.MAX_SAFE_INTEGER));
   scope.settled=raw.settled!==false;
   const total={matches:0,clicks:0,totalScore:0};
-  if(raw.tasks && typeof raw.tasks==='object' && !Array.isArray(raw.tasks))for(const [id,row] of Object.entries(raw.tasks)){
+  if(record(raw.tasks))for(const [id,row] of Object.entries(raw.tasks)){
     if(!validStatsRow(row) || !addStatsTotals(total,row))continue;
     scope.tasks[id]={taskId:id,name:typeof row.name==='string'?row.name:id,matches:row.matches,clicks:row.clicks,totalScore:row.totalScore};
   }
-  scope.points=Array.isArray(raw.points)?raw.points.filter(p=>p && typeof p.x==='number' && typeof p.y==='number' && Number.isFinite(p.x) && Number.isFinite(p.y) && p.x>=0 && p.x<=1 && p.y>=0 && p.y<=1 && validStatsDate(p.at)).slice(-2000).map(p=>({x:p.x,y:p.y,taskId:String(p.taskId||''),name:String(p.name||''),at:p.at})):[];
-  scope.logs=Array.isArray(raw.logs)?raw.logs.filter(log=>log && typeof log.text==='string' && validStatsDate(log.at)).slice(-50).map(log=>({at:log.at,text:log.text})):[];
+  scope.points=Array.isArray(raw.points)?raw.points.filter(p=>p && typeof p.x==='number' && typeof p.y==='number' && Number.isFinite(p.x) && Number.isFinite(p.y) && p.x>=0 && p.x<=1 && p.y>=0 && p.y<=1 && validStatsDate(p.at)).slice(-MAX_POINTS).map(p=>({x:p.x,y:p.y,taskId:typeof p.taskId==='string'?p.taskId:'',name:typeof p.name==='string'?p.name:'',at:p.at})):[];
+  scope.logs=Array.isArray(raw.logs)?raw.logs.filter(log=>log && typeof log.text==='string' && validStatsDate(log.at)).slice(-MAX_LOGS).map(log=>({at:log.at,text:log.text})):[];
   return scope;
 }
 function statsEnvelope() {const s=appState.stats;return {version:1,history:s.history,session:s.session,trendBuckets:s.trendBuckets};}
@@ -1223,14 +1244,14 @@ function loadStats(rawOverride,apply=true) {
   const s=apply?appState.stats:{...appState.stats};let raw=rawOverride,parsed=null;
   if(raw===undefined){try{raw=window.localStorage.getItem(STATS_KEY);s.storage.memory=raw;}catch(error){s.storage.mode='memory';s.storage.lastError=error.name;raw=s.storage.memory;}}
   try{parsed=raw?JSON.parse(raw):null;}catch(error){parsed=null;}
-  const validScope=scope=>scope && typeof scope==='object' && !Array.isArray(scope);
+  const validScope=scope=>record(scope) && record(scope.tasks) && Array.isArray(scope.points) && Array.isArray(scope.logs);
   if(apply && rawOverride===undefined && raw!==null &&
-     (parsed?.version!==1 || !validScope(parsed.history) || !validScope(parsed.session))){
+     (parsed?.version!==1 || !validScope(parsed.history) || !validScope(parsed.session) || !record(parsed.trendBuckets))){
     s.storage.mode='memory';s.storage.lastError='InvalidData';
   }
   s.history=sanitizeStatsScope(parsed?.version===1?parsed.history:null);s.session=sanitizeStatsScope(parsed?.version===1?parsed.session:null);s.trendBuckets={};
-  if(parsed?.version===1 && parsed.trendBuckets && typeof parsed.trendBuckets==='object')for(const [minute,count] of Object.entries(parsed.trendBuckets)){if(/^\d+$/.test(minute))s.trendBuckets[minute]=Math.floor(numeric(count,0,0,Number.MAX_SAFE_INTEGER));}
-  if(s.session.id && !s.session.settled){s.session.settled=true;s.history.runs++;s.session.logs.push({at:Date.now(),text:'上次网页会话已结束，保留已完成点击并恢复统计。'});s.session.logs=s.session.logs.slice(-50);}
+  if(parsed?.version===1 && record(parsed.trendBuckets))for(const [minute,count] of Object.entries(parsed.trendBuckets)){if(/^\d+$/.test(minute))s.trendBuckets[minute]=Math.floor(numeric(count,0,0,Number.MAX_SAFE_INTEGER));}
+  if(s.session.id && !s.session.settled){s.session.settled=true;s.session.runs=1;s.history.runs++;s.session.logs.push({at:Date.now(),text:'上次网页会话已结束，保留已完成点击并恢复统计。'});s.session.logs=s.session.logs.slice(-MAX_LOGS);}
   return {history:s.history,session:s.session,trendBuckets:s.trendBuckets};
 }
 function restoreIdleRuntimeFromStats() {
@@ -1245,7 +1266,7 @@ function getTaskStats(scope,id,name) {
   if(!Object.hasOwn(scope.tasks,id))scope.tasks[id]={taskId:id,name:name||id,matches:0,clicks:0,totalScore:0};
   if(name)scope.tasks[id].name=name;return scope.tasks[id];
 }
-function appendStatsLog(text,at=Date.now()) {for(const scope of [appState.stats.session,appState.stats.history]){scope.logs.push({at,text});if(scope.logs.length>50)scope.logs.shift();}}
+function appendStatsLog(text,at=Date.now()) {for(const scope of [appState.stats.session,appState.stats.history]){scope.logs.push({at,text});if(scope.logs.length>MAX_LOGS)scope.logs.shift();}}
 function recordEngineStats(event) {
   const s=appState.stats,id=event.sessionId||event.snapshot?.sessionId;
   if(!id || !s.history)return;
@@ -1266,7 +1287,7 @@ function recordEngineStats(event) {
       if(event.type==='click'){
         row.clicks++;
         if(event.point && Number.isFinite(event.point.x) && Number.isFinite(event.point.y)){
-          scope.points.push({x:clamp(event.point.x,0,1),y:clamp(event.point.y,0,1),taskId,name,at:event.at});if(scope.points.length>2000)scope.points.shift();
+          scope.points.push({x:clamp(event.point.x,0,1),y:clamp(event.point.y,0,1),taskId,name,at:event.at});if(scope.points.length>MAX_POINTS)scope.points.shift();
         }
       }else{row.matches++;row.totalScore+=numeric(event.score,0,0,100);}
     }
@@ -1274,8 +1295,8 @@ function recordEngineStats(event) {
     else appendStatsLog(name+' · 点击完成 ('+Math.round(event.point?.x*100||0)+'%, '+Math.round(event.point?.y*100||0)+'%)',event.at);
   }
   if(event.type==='stop'){current.settled=true;current.runs=1;s.history.runs++;appendStatsLog(event.snapshot?.stop_reason||'手动停止 · 已完成点击已保留',event.at);}
-  if(event.type==='scan'){
-    // 连续扫描只安排一次待写入操作，保持定期保存。运行时心跳负责刷新数值。
+  if(event.type==='scan' || event.type==='match' || event.type==='pointerdown'){
+    // 尚未产生点击或新流水，合并定期写入。松开、任务完成和停机仍立即保存。
     if(!lifecycle.ui.has('stats-save'))scheduleUI('stats-save',800,persistStats);
     return;
   }
@@ -1292,14 +1313,16 @@ function statsTotals(scope=activeStatsScope()) {
   return Object.values(scope?.tasks||{}).reduce((sum,row)=>({matches:sum.matches+row.matches,clicks:sum.clicks+row.clicks,totalScore:sum.totalScore+row.totalScore}),{matches:0,clicks:0,totalScore:0});
 }
 function rankedDisplayRows(scope,metric) {
-  const rows=statsRows(scope,metric).filter(row=>row[metric]>0),total=rows.reduce((sum,row)=>sum+row[metric],0);
-  if(rows.length<=6)return {all:rows,rows,total};
+  const active=statsRows(scope,metric),rows=active.filter(row=>row[metric]>0),total=rows.reduce((sum,row)=>sum+row[metric],0);
+  if(rows.length<=6)return {all:rows,rows,total,activeCount:active.length};
   const rest=rows.slice(5),aggregate={taskId:'aggregate',name:'其他 (共'+rest.length+'项)',matches:0,clicks:0,totalScore:0,other:true,detail:rest.map(row=>row.name+'：'+row[metric]).join('\n')};
   rest.forEach(row=>{aggregate.matches+=row.matches;aggregate.clicks+=row.clicks;aggregate.totalScore+=row.totalScore;});
-  return {all:rows,rows:rows.slice(0,5).concat(aggregate),total};
+  return {all:rows,rows:rows.slice(0,5).concat(aggregate),total,activeCount:active.length};
 }
 function renderRanking(metric) {
-  const data=rankedDisplayRows(activeStatsScope(),metric),root=$('rank-'+metric),button=$('all-'+metric);button.hidden=data.all.length<=6;button.textContent='查看全部 ('+data.all.length+')';
+  const data=rankedDisplayRows(activeStatsScope(),metric),root=$('rank-'+metric),button=$('all-'+metric);
+  button.hidden=data.activeCount<=6 && data.activeCount===data.all.length;
+  button.textContent='查看全部 ('+data.activeCount+')';
   root.innerHTML=data.rows.length?data.rows.map((row,index)=>{const percentage=data.total>0?row[metric]/data.total*100:0;return '<div class="rank-line '+(row.other?'other':'')+'" title="'+escapeHTML(row.detail||row.name)+'"><span class="rank-label">'+(row.other?'':(index+1)+'. ')+escapeHTML(row.name)+'</span><span class="rank-value">'+row[metric].toLocaleString()+' · '+percentage.toFixed(1)+'%</span><span class="rank-bar"><i style="width:'+percentage+'%"></i></span></div>';}).join(''):'<p class="muted">暂无'+(metric==='matches'?'任务触发':'点击')+'记录</p>';
 }
 function renderStatsDialog() {
@@ -1319,7 +1342,7 @@ function clearStats() {
   restoreIdleRuntimeFromStats();
   appState.game.trace=[];appState.game.ripples=[];
   if($('stats-dialog').open)$('stats-dialog').close();if($('scatter-dialog').open)$('scatter-dialog').close();
-  persistStats();renderRuntime();renderDashboard();if(phoneAuthorized())refreshPhone();showToast('演示统计已清空');
+  persistStats();renderRuntime();renderDashboard();if(phoneAuthorized())refreshPhone();showStorageResult('演示统计已清空。',false);
 }
 function resetDemo() {
   if(appState.engine.running || appState.ui.selection)return;
@@ -1343,7 +1366,7 @@ function resetDemo() {
   $('phone-toggle').className='success full';$('phone-toggle').textContent='开始';
   $('stop-icon').replaceChildren();$('stop-text').textContent='';
   setPreviewVisible('game',true);setPreviewVisible('phone',true);resizeCanvas();
-  renderTasks();renderStop();renderSettings();renderRuntime();renderDashboard();persistConfig();persistStats();showToast('已恢复默认演示状态');
+  renderTasks();renderStop();renderSettings();renderRuntime();renderDashboard();persistConfig();persistStats();showStorageResult('已恢复默认演示状态。');
 }
 function renderDashboardKpi() {
   const s=appState.stats;if(!s.history || !s.session)return null;
@@ -1379,6 +1402,7 @@ function drawTrend() {
   // 本轮最后一条流水记录了停机时间，切页或重新加载后仍显示同一段趋势。
   const stopTime=s.session.settled?s.session.logs.at(-1)?.at:null;
   const minute=Math.floor((stopTime??Date.now())/60000);
+  lifecycle.dashboard.trendMinute=minute;
   const values=Array.from({length:15},(_,i)=>s.trendBuckets[minute-14+i]||0),max=Math.max(6,...values);
   if(!values.some(value=>value>0)){c.font='12px "Segoe UI","Microsoft YaHei",sans-serif';c.fillStyle='#7A9AB8';c.textAlign='center';c.fillText('本次运行暂无匹配触发',w/2,h/2);c.textAlign='left';return;}
   c.font='10px "Segoe UI","Microsoft YaHei",sans-serif';c.strokeStyle='#D6E9FA';c.fillStyle='#7A9AB8';c.lineWidth=1;
@@ -1426,7 +1450,6 @@ function exportBackup() {
 function prepareBackup(backup) {
   // Validate the entire JSON before constructing a detached candidate; never repair
   // a malformed backup by silently dropping its tasks or historical statistics.
-  const record=value=>!!value && typeof value==='object' && !Array.isArray(value);
   const requireValue=(valid,label)=>{if(!valid)throw new Error('备份结构无效（'+label+'），未更改现有数据。');};
   const number=(value,min=0,max=Number.MAX_SAFE_INTEGER,integer=false)=>typeof value==='number' && Number.isFinite(value) && value>=min && value<=max && (!integer || Number.isInteger(value));
   requireValue(record(backup) && backup.format==='GameAutoLite browser demo' && backup.version===1,'格式或版本');
@@ -1472,14 +1495,16 @@ async function importBackup(file) {
     if(generation!==lifecycle.backup.generation)return;
     const prepared=prepareBackup(backup);
     if(appState.engine.running || appState.ui.selection)throw new Error('读取期间已启动引擎或进入选区，请结束后重试；未更改现有数据。');
-    if(!window.confirm('恢复此备份将替换本浏览器的演示配置及统计，共 '+backup.config.tasks.length+' 个任务。请先下载当前备份。是否继续？'))return;
+    const exceedsLimit=[backup.stats.history,backup.stats.session].some(scope=>scope.points.length>MAX_POINTS || scope.logs.length>MAX_LOGS);
+    const notice=exceedsLimit?'备份超出显示上限，本次与历史统计将分别仅保留最后 '+MAX_POINTS+' 个点击点位和 '+MAX_LOGS+' 条流水。':'';
+    if(!window.confirm('恢复此备份将替换本浏览器的演示配置及统计，共 '+backup.config.tasks.length+' 个任务。'+notice+'请先下载当前备份。是否继续？'))return;
     if(generation!==lifecycle.backup.generation || appState.engine.running || appState.ui.selection)throw new Error('当前状态已变化，请重试；未更改现有数据。');
     const previous={config:{tasks:appState.tasks,settings:appState.settings,stop:appState.stop},stats:{history:appState.stats.history,session:appState.stats.session,trendBuckets:appState.stats.trendBuckets},engine:{...appState.engine},phone:{...appState.phone}};
     cancelUI('stats-save');
     try{Object.assign(appState,prepared.config);Object.assign(appState.stats,prepared.stats);restoreIdleRuntimeFromStats();renderTasks();renderStop();renderSettings();renderRuntime();renderDashboard();if(phoneAuthorized())refreshPhone();}
     catch(error){Object.assign(appState,previous.config);Object.assign(appState.stats,previous.stats);Object.assign(appState.engine,previous.engine);Object.assign(appState.phone,previous.phone);renderTasks();renderStop();renderSettings();renderRuntime();renderDashboard();throw error;}
     allowStorageReplacement(appState.storage);allowStorageReplacement(appState.stats.storage);
-    persistConfig();persistStats();showToast('演示备份已恢复。');
+    persistConfig();persistStats();showStorageResult('演示备份已恢复。');
   }catch(error){if(generation===lifecycle.backup.generation)showToast('恢复失败：'+error.message);}finally{if(generation===lifecycle.backup.generation)$('backup-file').value='';}
 }
 // E · Event bindings and bootstrap.
@@ -1510,7 +1535,13 @@ function bindEvents() {
   $('cancel-selection').addEventListener('click',cancelSelection);
   $('service-enabled').addEventListener('change',event => setRemoteEnabled(event.target.checked));
   $('reconnect-phone').addEventListener('click',() => {if(appState.remote.enabled)connectPhone(appState.phone.token||$('token-input').value.trim());});
-  $('phone-toggle').addEventListener('click',() => {if(!phoneAuthorized())return;toggleEngine();refreshPhone();});
+  $('phone-toggle').addEventListener('click',() => {
+    if(!phoneAuthorized() || appState.ui.selection || !appState.phone.snapshot)return;
+    // 两次轮询之间，按手机当前显示的操作执行，避免反向启停。
+    if(appState.phone.snapshot.running){if(stopEngine())return;}
+    else startEngine();
+    refreshPhone();
+  });
   $('remote-ip').addEventListener('change',event=>changeRemote('ip',event.target.value));
   $('debug-port').addEventListener('change',event=>changeRemote('port',event.target.value));
   $('debug-token').addEventListener('change',event=>changeRemote('token',event.target.value));

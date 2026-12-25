@@ -153,6 +153,9 @@ MOBILE_HTML_TEMPLATE = """<!DOCTYPE html>
         let lastRunningState = false;
         let isStopping = false;
         let togglePending = false;
+        let statusInFlight = false;
+        let screenshotUrl = null;
+        let connectionVersion = 0;
 
         function safeGetToken() {
             try { return localStorage.getItem('rm_token') || ''; } catch (e) { return ''; }
@@ -192,8 +195,20 @@ MOBILE_HTML_TEMPLATE = """<!DOCTYPE html>
         }
 
         function enterTokenScreen(msg, clearToken = false) {
+            ++connectionVersion;
             authState = 'idle';
             stopPolling();
+            statusInFlight = togglePending = false;
+            if (screenshotUrl) {
+                const img = document.getElementById('screenshot');
+                img.onerror = null;
+                img.removeAttribute('src');
+                img.style.display = 'none';
+                URL.revokeObjectURL(screenshotUrl);
+                screenshotUrl = null;
+            }
+            clearScreenshotError();
+            resetScreenshotButton();
             if (clearToken) {
                 token = '';
                 safeRemoveToken();
@@ -258,6 +273,7 @@ MOBILE_HTML_TEMPLATE = """<!DOCTYPE html>
 
         // 一次性校验token: 通过 -> 落库localStorage + 恢复轮询; 401 -> 清空输入卡
         function validateAndStart() {
+            ++connectionVersion;
             authState = 'checking';
             fetchWithTimeout('/status', { headers: authHeaders() }, 3000)
                 .then(data => {
@@ -304,6 +320,8 @@ MOBILE_HTML_TEMPLATE = """<!DOCTYPE html>
         }
 
         function fetchWithTimeout(url, options = {}, timeout = 3000, readBody = r => r.json()) {
+            // 每次重新连接都使旧请求失效，包括较晚到达的错误和截图响应。
+            const version = connectionVersion;
             const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
             const opts = controller ? Object.assign({}, options, { signal: controller.signal }) : options;
             // fetch 收到响应头就会完成，计时必须持续到 JSON 或截图读取完毕。
@@ -326,16 +344,18 @@ MOBILE_HTML_TEMPLATE = """<!DOCTYPE html>
             });
             return Promise.race([request, deadline])
                 .finally(() => clearTimeout(timerId))
+                .then(data => version === connectionVersion ? data : null)
                 .catch(err => {
+                    if (version !== connectionVersion) return null;
                     if (err.status !== 401) throw err;
                     enterTokenScreen('令牌无效或已过期', true);
                     return null;
                 });
         }
 
-        let statusInFlight = false;
         function updateStatus() {
-            if (statusInFlight) return;
+            if (authState !== 'valid' || statusInFlight) return;
+            const version = connectionVersion;
             statusInFlight = true;
             fetchWithTimeout('/status', { headers: authHeaders() }, 2000)
                 .then(data => {
@@ -347,11 +367,12 @@ MOBILE_HTML_TEMPLATE = """<!DOCTYPE html>
                     bar.textContent = '连接断开，正在尝试重连...';
                     bar.style.color = '#EF5350';
                 })
-                .finally(() => { statusInFlight = false; });
+                .finally(() => { if (version === connectionVersion) statusInFlight = false; });
         }
 
         function toggleEngine() {
-            if (isStopping || togglePending) return;
+            if (authState !== 'valid' || isStopping || togglePending) return;
+            const version = connectionVersion;
             togglePending = true;
             renderToggleButton();
             const action = lastRunningState ? 'stop' : 'start';
@@ -364,10 +385,16 @@ MOBILE_HTML_TEMPLATE = """<!DOCTYPE html>
                 },
                 3000
             )
-                .then(data => { if (data !== null) setTimeout(updateStatus, 500); })
+                .then(data => {
+                    if (data !== null) setTimeout(() => {
+                        if (version === connectionVersion) updateStatus();
+                    }, 500);
+                })
                 .catch(() => { if (authState === 'valid') updateStatus(); })
                 .finally(() => {
+                    if (version !== connectionVersion) return;
                     setTimeout(() => {
+                        if (version !== connectionVersion) return;
                         togglePending = false;
                         renderToggleButton();
                     }, 1500);
@@ -375,7 +402,11 @@ MOBILE_HTML_TEMPLATE = """<!DOCTYPE html>
         }
 
         // 截图: fetch+blob（img 无法携带 header; blob URL 天然绕过 HTTP 缓存, 无需 ?t= 参数）
-        let screenshotUrl = null;
+        function resetScreenshotButton() {
+            const btn = document.getElementById('screenshot-btn');
+            btn.innerHTML = icon('camera', 16) + ' 查看屏幕';
+            btn.disabled = false;
+        }
         function showScreenshotError(msg) {
             const img = document.getElementById('screenshot');
             if (img) img.style.display = 'none';
@@ -394,6 +425,8 @@ MOBILE_HTML_TEMPLATE = """<!DOCTYPE html>
         }
         function loadScreenshot() {
             const btn = document.getElementById('screenshot-btn');
+            if (authState !== 'valid' || btn.disabled) return;
+            const version = connectionVersion;
             const img = document.getElementById('screenshot');
             clearScreenshotError();
             btn.innerHTML = icon('hourglass', 16) + ' 加载中...';
@@ -411,10 +444,7 @@ MOBILE_HTML_TEMPLATE = """<!DOCTYPE html>
                 .catch(err => {
                     showScreenshotError(err && err.name === 'AbortError' ? '截图超时，请检查网络后重试' : '截图失败，请重试');
                 })
-                .finally(() => {
-                    btn.innerHTML = icon('camera', 16) + ' 查看屏幕';
-                    btn.disabled = false;
-                });
+                .finally(() => { if (version === connectionVersion) resetScreenshotButton(); });
         }
 
         function setFrequency(ms, btn) {

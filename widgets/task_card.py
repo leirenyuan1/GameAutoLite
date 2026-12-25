@@ -19,7 +19,7 @@ import overlay_selector
 from config_manager import SCREENSHOTS_DIR, archive_local_image
 from pages.utils import (
     DefaultIntValidator, NoWheelComboBox, NoWheelSlider,
-    capture_screen_region_image, config_bool, match_threshold,
+    capture_screen_region_image, config_bool, get_primary_screen_physical_size, match_threshold, read_region,
 )
 from styles.icons import IconButton, ICON_BTN, ICON_CARD
 from styles.colors import (
@@ -34,21 +34,6 @@ from styles.qss import get_secondary_btn_qss
 _MatchHighlightOverlay = MatchHighlightOverlay
 
 logger = logging.getLogger(__name__)
-
-
-def _read_region(value) -> tuple[int, int, int, int] | None:
-    """任务图片、单选和多选区域使用同一坐标规则。"""
-    if not isinstance(value, (list, tuple)) or len(value) != 4:
-        return None
-    if any(isinstance(v, bool) for v in value):
-        return None
-    try:
-        x, y, w, h = map(int, value)
-    except (ValueError, TypeError, OverflowError):
-        return None
-    if w <= 0 or h <= 0 or not all(-2147483648 <= v <= 2147483647 for v in (x, y, x + w - 1, y + h - 1)):
-        return None
-    return x, y, w, h
 
 
 class CollapsibleTaskCard(QFrame):
@@ -896,13 +881,10 @@ class CollapsibleTaskCard(QFrame):
                 self._set_test_btn_warning("无效图片")
                 return
 
-            # 尺寸预检 (P2-B)
-            if self._search_region is not None:
-                rx, ry, rw, rh = self._search_region
-                th, tw = template.shape[:2]
-                if tw > rw or th > rh:
-                    self._set_test_btn_warning("范围过小")
-                    return
+            screen_size = get_primary_screen_physical_size()
+            if image_engine.template_search_bounds(screen_size, template, self._search_region) is None:
+                self._set_test_btn_warning("范围过小")
+                return
 
             main_win = self.window()
             state = main_win.prepare_selection_mode() if main_win and hasattr(main_win, "prepare_selection_mode") else None
@@ -983,7 +965,7 @@ class CollapsibleTaskCard(QFrame):
         if raw is None:
             self._on_reset_roi()
             return
-        self._search_region = _read_region(raw)
+        self._search_region = read_region(raw)
         self.btn_roi_reset.setVisible(True)
         if self._search_region is None:
             # 无效范围必须保留到用户手动修复，不能在下次保存后变为全屏。
@@ -1095,10 +1077,10 @@ class CollapsibleTaskCard(QFrame):
         self.slider.setValue(match_threshold(data.get("threshold")))
 
         self._apply_roi(data.get("search_region"))
-        self._region = _read_region(data.get("region"))
+        self._region = read_region(data.get("region"))
         raw_regions = data.get("regions")
         self._regions = (
-            [region for raw in raw_regions if (region := _read_region(raw)) is not None]
+            [region for raw in raw_regions if (region := read_region(raw)) is not None]
             if isinstance(raw_regions, (list, tuple)) else []
         )
 
