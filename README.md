@@ -197,14 +197,16 @@ node tests/phase4_regressions.cjs all --playwright 'Playwright模块的绝对路
 
 ### PyInstaller 打包
 
-安装运行依赖与 PyInstaller（PyInstaller 不在 `requirements.txt` 中）：
+在项目根目录打开 PowerShell。使用同一个 Python 环境安装运行依赖和打包工具。PyInstaller 只在构建时使用，单独安装即可。
 
 ~~~~powershell
 python -m pip install -r requirements.txt
 python -m pip install pyinstaller
 ~~~~
 
-在项目根目录执行以下命令（仅在当前 PowerShell 进程临时配置构建所需 `PATH`，构建完成后自动还原；只打包程序本体与 `icon.ico`，不附带 `tests/` 与 `docs/`）：
+部分 `charset-normalizer` 版本依赖名称以 `__mypyc` 结尾的编译模块。PyInstaller 漏收该模块时，构建仍可能成功，导入 `charset_normalizer` 时才会报 `ModuleNotFoundError`。下面的命令从当前环境的安装清单读取模块名，自动补充 `--hidden-import`。如果未安装该可选包或使用纯 Python 版本，无需额外安装。
+
+构建期间只临时调整当前 PowerShell 进程的 `PATH`，结束后自动恢复。以 `main.py` 为入口，额外资源只添加 `icon.ico`。
 
 ~~~~powershell
 $python = (Get-Command python).Source
@@ -212,13 +214,28 @@ $pythonDir = Split-Path -Parent $python
 $originalPath = $env:PATH
 try {
     $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot;$pythonDir;$(Join-Path $pythonDir 'Scripts');$PWD"
-    & $python -m PyInstaller --noconfirm --clean --windowed --icon=icon.ico --name=GameAutoLite --add-data "icon.ico;." main.py
+    $probe = @(
+        "from importlib.metadata import distributions"
+        "for dist in distributions(name='charset-normalizer'):"
+        "    for f in dist.files or ():"
+        "        name = f.name.partition('.')[0]"
+        "        if len(f.parts) == 1 and f.suffix == '.pyd' and name.endswith('__mypyc'):"
+        "            print('--hidden-import=' + name)"
+    ) -join "`n"
+    $hiddenImports = @(& $python -B -c $probe)
+    if ($LASTEXITCODE -ne 0) { throw '读取 charset-normalizer 安装清单失败' }
+    & $python -m PyInstaller --noconfirm --clean --windowed @hiddenImports --icon=icon.ico --name=GameAutoLite --add-data "icon.ico;." main.py
+    if ($LASTEXITCODE -ne 0) { throw "PyInstaller 构建失败，退出码 $LASTEXITCODE" }
 } finally {
     $env:PATH = $originalPath
 }
 ~~~~
 
-打包完成后，将 `dist/GameAutoLite/` 整个文件夹压缩为 `GameAutoLite-folder.zip` 即可用于分发。
+**压缩前先验证打包结果**
+
+1. 确认 `dist/GameAutoLite/` 中有 `GameAutoLite.exe` 和 `_internal/icon.ico`，并且没有混入 `tests/`、`docs/`、`config.json` 或 `screenshots/`。
+2. 如果包内含 `charset_normalizer`，在独立进程中从 EXE 内的 `PYZ` 和 `_internal/` 加载模块，排除源码目录和本机 `site-packages` 的干扰。导入 `charset_normalizer` 和 `charset_normalizer.md`，检查 `str(charset_normalizer.from_bytes(b"GameAutoLite").best()) == "GameAutoLite"`。若提示缺少 `__mypyc` 相关模块，保留构建日志，核对 `--hidden-import` 参数和 `_internal/` 下对应的 `.pyd` 文件后重新构建。
+3. 验证通过后，将整个 `dist/GameAutoLite/` 文件夹压缩为 `GameAutoLite-folder.zip`，保留顶层 `GameAutoLite/` 目录和 `_internal/` 的相对位置，再生成校验文件。
 
 </details>
 
